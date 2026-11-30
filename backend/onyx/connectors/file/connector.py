@@ -42,6 +42,7 @@ from hnydaqd.policy.metadata import (
     HNYDAQD_CLASSIFICATION_METADATA_KEY,
     HNYDAQD_CONTENT_HASH_METADATA_KEY,
     HNYDAQD_MANAGED_METADATA_KEY,
+    build_document_metadata,
 )
 
 logger = setup_logger()
@@ -404,10 +405,6 @@ class LocalFileConnector(LoadConnector):
         zip_metadata_file_id: str | None = None,
         zip_metadata: dict[str, Any] | None = None,
         batch_size: int = INDEX_BATCH_SIZE,
-        trusted_metadata_callback: Callable[
-            [str, str, bytes], dict[str, Any] | None
-        ]
-        | None = None,
     ) -> None:
         self.file_locations = [str(loc) for loc in file_locations]
 
@@ -419,7 +416,13 @@ class LocalFileConnector(LoadConnector):
         self.pdf_pass: str | None = None
         self._zip_metadata_file_id = zip_metadata_file_id
         self._zip_metadata_deprecated = zip_metadata
-        self._trusted_metadata_callback = trusted_metadata_callback
+
+        # Trusted HNYDAQD metadata callback. Must stay None for the plain
+        # connector: ordinary user uploads must never trigger HNYDAQD
+        # ingestion. Only HNYDAQDManagedFileConnector sets this.
+        self._trusted_metadata_callback: (
+            Callable[[str, str, bytes], dict[str, Any] | None] | None
+        ) = None
 
     def load_credentials(
         self,
@@ -467,9 +470,9 @@ class LocalFileConnector(LoadConnector):
             )
 
             # HNYDAQD trusted metadata callback: only the server-side ingestion
-            # path provides this. The callback receives the raw bytes, computes
-            # SHA-256 and classification, and returns trusted metadata that
-            # overrides any user-supplied values below.
+            # path (HNYDAQDManagedFileConnector) sets this. The callback
+            # receives the raw bytes, computes SHA-256 and classification, and
+            # returns trusted metadata that overrides any user-supplied values.
             if self._trusted_metadata_callback is not None:
                 content = file_io.read()
                 file_io.seek(0)
@@ -506,6 +509,59 @@ class LocalFileConnector(LoadConnector):
 
         if documents:
             yield documents
+
+
+class HNYDAQDManagedFileConnector(LocalFileConnector):
+    """File connector that runs HNYDAQD trusted ingestion.
+
+    Isolation rule (Action 3):
+    - This is the ONLY way to run HNYDAQD ingestion.
+    - The plain LocalFileConnector used by ordinary Onyx uploads never
+      invokes process_upload(). Users cannot turn HNYDAQD ingestion on via
+      any connector configuration flag (e.g. hnydaqd_managed=True).
+    - Default classification is fail-closed: RAW_SECRET, unless the
+      ingestion pipeline explicitly downgrades.
+
+    The trusted metadata produced by the pipeline (content hash,
+    classification, managed marker) is merged into Document.metadata and,
+    because the callback result is spread after user metadata, it always
+    wins over any user-supplied values of the same keys.
+    """
+
+    def __init__(
+        self,
+        file_locations: list[Path | str],
+        file_names: list[str] | None = None,
+        zip_metadata_file_id: str | None = None,
+        zip_metadata: dict[str, Any] | None = None,
+        batch_size: int = INDEX_BATCH_SIZE,
+    ) -> None:
+        super().__init__(
+            file_locations=file_locations,
+            file_names=file_names,
+            zip_metadata_file_id=zip_metadata_file_id,
+            zip_metadata=zip_metadata,
+            batch_size=batch_size,
+        )
+        # Wire the trusted callback. This is the only subclass that does so.
+        self._trusted_metadata_callback = self._hnydaqd_ingest_callback
+
+    @staticmethod
+    def _hnydaqd_ingest_callback(
+        file_id: str,
+        file_name: str,
+        content: bytes,
+    ) -> dict[str, Any] | None:
+        """Run HNYDAQD ingestion and return trusted metadata.
+
+        Default classification is RAW_SECRET (fail-closed). The pipeline
+        may downgrade based on filename heuristics, but never from user
+        input.
+        """
+        from hnydaqd.ingestion.pipeline import process_upload
+
+        ingestion_result = process_upload(file_name, content)
+        return build_document_metadata(ingestion_result)
 
 
 if __name__ == "__main__":
