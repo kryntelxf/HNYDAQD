@@ -1,4 +1,5 @@
 import os
+from collections.abc import Callable
 from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
@@ -403,6 +404,10 @@ class LocalFileConnector(LoadConnector):
         zip_metadata_file_id: str | None = None,
         zip_metadata: dict[str, Any] | None = None,
         batch_size: int = INDEX_BATCH_SIZE,
+        trusted_metadata_callback: Callable[
+            [str, str, bytes], dict[str, Any] | None
+        ]
+        | None = None,
     ) -> None:
         self.file_locations = [str(loc) for loc in file_locations]
 
@@ -414,6 +419,7 @@ class LocalFileConnector(LoadConnector):
         self.pdf_pass: str | None = None
         self._zip_metadata_file_id = zip_metadata_file_id
         self._zip_metadata_deprecated = zip_metadata
+        self._trusted_metadata_callback = trusted_metadata_callback
 
     def load_credentials(
         self,
@@ -459,6 +465,26 @@ class LocalFileConnector(LoadConnector):
                 file_id=file_id,
                 mode="b",
             )
+
+            # HNYDAQD trusted metadata callback: only the server-side ingestion
+            # path provides this. The callback receives the raw bytes, computes
+            # SHA-256 and classification, and returns trusted metadata that
+            # overrides any user-supplied values below.
+            if self._trusted_metadata_callback is not None:
+                content = file_io.read()
+                file_io.seek(0)
+
+                trusted_metadata = self._trusted_metadata_callback(
+                    file_id,
+                    file_record.display_name,
+                    content,
+                )
+
+                if trusted_metadata:
+                    metadata = {
+                        **(metadata or {}),
+                        **trusted_metadata,
+                    }
 
             new_docs = _process_file(
                 file_id=file_id,
