@@ -1,5 +1,7 @@
 """Controlled HNYDAQD document ingestion pipeline."""
 
+from __future__ import annotations
+
 import logging
 from dataclasses import dataclass
 
@@ -21,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class IngestionResult:
-    """Trusted result produced by the HNYDAQD ingestion pipeline."""
+    """Result produced by the trusted HNYDAQD ingestion boundary."""
 
     filename: str
     size_bytes: int
@@ -30,12 +32,7 @@ class IngestionResult:
     accepted: bool = True
 
     def build_document_metadata(self) -> dict[str, str]:
-        """Build metadata that identifies this document as HNYDAQD-managed.
-
-        This method must only be called with an IngestionResult produced by
-        process_upload(). The metadata is intended to be attached by a
-        controlled ingestion caller, not copied from user-provided metadata.
-        """
+        """Build trusted metadata for an Onyx Document."""
         return {
             HNYDAQD_MANAGED_METADATA_KEY: HNYDAQD_MANAGED_VALUE,
             HNYDAQD_CLASSIFICATION_METADATA_KEY: self.classification.value,
@@ -43,22 +40,31 @@ class IngestionResult:
         }
 
 
-def process_upload(filename: str, content: bytes) -> IngestionResult:
-    """Validate, hash, classify, and attest a document for HNYDAQD.
+def build_document_metadata(result: IngestionResult) -> dict[str, str]:
+    """Build trusted Onyx metadata from a validated ingestion result."""
+    return result.build_document_metadata()
 
-    Processing order:
 
-        validate -> hash -> classify -> trusted ingestion result
+def process_upload(
+    filename: str,
+    content: bytes,
+    *,
+    trusted_classification: ClassificationLevel | None = None,
+) -> IngestionResult:
+    """Validate, hash, and classify a document.
 
-    The function does not persist the document and does not insert anything
-    into Onyx. The caller is responsible for using the returned trusted result
-    to construct the controlled Onyx Document metadata.
+    ``trusted_classification`` must only be supplied by a trusted HNYDAQD
+    ingestion workflow. Ordinary user-controlled metadata must never be
+    passed through this parameter.
     """
     validate_file(filename, len(content))
 
     document_hash = compute_document_hash(content)
 
-    classification = classify_document(filename)
+    classification = classify_document(
+        filename,
+        trusted_classification=trusted_classification,
+    )
 
     logger.info(
         "HNYDAQD document accepted: filename=%s size=%d hash=%s "
@@ -75,4 +81,4 @@ def process_upload(filename: str, content: bytes) -> IngestionResult:
         content_hash=document_hash,
         classification=classification,
         accepted=True,
-    )
+        )
