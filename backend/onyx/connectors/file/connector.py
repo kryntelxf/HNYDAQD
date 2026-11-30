@@ -37,7 +37,43 @@ from onyx.file_store.file_store import get_default_file_store
 from onyx.file_store.staging import RawFileCallback
 from onyx.utils.logger import setup_logger
 
+from hnydaqd.policy.metadata import (
+    HNYDAQD_CLASSIFICATION_METADATA_KEY,
+    HNYDAQD_CONTENT_HASH_METADATA_KEY,
+    HNYDAQD_MANAGED_METADATA_KEY,
+)
+
 logger = setup_logger()
+
+
+_HNYDAQD_RESERVED_METADATA_KEYS = frozenset(
+    {
+        HNYDAQD_MANAGED_METADATA_KEY,
+        HNYDAQD_CLASSIFICATION_METADATA_KEY,
+        HNYDAQD_CONTENT_HASH_METADATA_KEY,
+    }
+)
+
+
+def _sanitize_untrusted_hnydaqd_metadata(
+    metadata: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Remove HNYDAQD trust markers from ordinary user-supplied metadata.
+
+    These fields are security-sensitive. An ordinary Onyx file upload must not
+    be able to declare itself HNYDAQD-managed or choose its own classification.
+    The controlled HNYDAQD ingestion path may add trusted values after this
+    sanitization step.
+    """
+    if metadata is None:
+        return {}
+
+    sanitized = dict(metadata)
+
+    for key in _HNYDAQD_RESERVED_METADATA_KEYS:
+        sanitized.pop(key, None)
+
+    return sanitized
 
 
 def _create_image_section(
@@ -99,8 +135,10 @@ def _process_file(
     For images, creates ImageSection objects without summarization.
     For documents with embedded images, extracts and stores the images.
     """
-    if metadata is None:
-        metadata = {}
+    # HNYDAQD trust markers are security-sensitive and must never be accepted
+    # directly from ordinary connector metadata. A controlled HNYDAQD ingestion
+    # caller can add trusted markers explicitly after this boundary.
+    metadata = _sanitize_untrusted_hnydaqd_metadata(metadata)
 
     # Get file extension and determine file type
     extension = get_file_ext(file_name)
@@ -183,7 +221,8 @@ def _process_file(
             content_type=file_type,
         )
 
-    # Each file may have file-specific ONYX_METADATA https://docs.onyx.app/admins/connectors/official/file
+    # Each file may have file-specific ONYX_METADATA
+    # https://docs.onyx.app/admins/connectors/official/file
     # If so, we should add it to any metadata processed so far
     if extraction_result.metadata:
         logger.debug(
@@ -191,8 +230,14 @@ def _process_file(
             file_name,
             extraction_result.metadata,
         )
-        onyx_metadata, more_custom_tags = process_onyx_metadata(
+
+        # File-embedded metadata is also untrusted for HNYDAQD purposes.
+        sanitized_extraction_metadata = _sanitize_untrusted_hnydaqd_metadata(
             extraction_result.metadata
+        )
+
+        onyx_metadata, more_custom_tags = process_onyx_metadata(
+            sanitized_extraction_metadata
         )
 
         # Add file-specific tags
@@ -209,6 +254,7 @@ def _process_file(
 
     # Build sections: first the text as a single Section
     sections: list[TextSection | ImageSection | TabularSection] = []
+
     # `Document.file_id` doubles as the "stage these bytes into the
     # code-interpreter sandbox" signal read by
     # `build_python_chat_files_from_search_docs`, which has no tabular
@@ -221,8 +267,10 @@ def _process_file(
     # off `FileRecord.display_name`). Combined with a backfill, that lets
     # us drop the JSONB fallback entirely.
     doc_file_id = None
+
     if is_tabular_file(file_name):
         doc_file_id = file_id
+
         if stage is None:
             logger.warning(
                 "Skipping tabular file %s because raw_file_callback is not set",
@@ -232,13 +280,20 @@ def _process_file(
 
         # Produce TabularSections
         lowered_name = file_name.lower()
-        if lowered_name.endswith(tuple(OnyxFileExtensions.SPREADSHEET_EXTENSIONS)):
+
+        if lowered_name.endswith(
+            tuple(OnyxFileExtensions.SPREADSHEET_EXTENSIONS)
+        ):
             file.seek(0)
             tabular_source: IO[bytes] = file
         else:
             tabular_source = BytesIO(
-                extraction_result.text_content.encode("utf-8", errors="replace")
+                extraction_result.text_content.encode(
+                    "utf-8",
+                    errors="replace",
+                )
             )
+
         try:
             sections.extend(
                 tabular_file_to_sections(
@@ -250,20 +305,38 @@ def _process_file(
                 )
             )
         except Exception as e:
-            logger.error("Failed to process tabular file %s: %s", file_name, e)
+            logger.error(
+                "Failed to process tabular file %s: %s",
+                file_name,
+                e,
+            )
             return []
+
         if not sections:
-            logger.warning("No content extracted from tabular file %s", file_name)
+            logger.warning(
+                "No content extracted from tabular file %s",
+                file_name,
+            )
             return []
+
     elif extraction_result.text_content.strip():
-        logger.debug("Creating TextSection for %s with link: %s", file_name, link)
+        logger.debug(
+            "Creating TextSection for %s with link: %s",
+            file_name,
+            link,
+        )
+
         sections.append(
-            TextSection(link=link, text=extraction_result.text_content.strip())
+            TextSection(
+                link=link,
+                text=extraction_result.text_content.strip(),
+            )
         )
 
     # Then any extracted images from docx, PDFs, etc.
     for idx, (img_data, _img_name) in enumerate(
-        extraction_result.embedded_images, start=1
+        extraction_result.embedded_images,
+        start=1,
     ):
         # Store each embedded image as a separate file in FileStore
         # and create a section with the image reference
@@ -272,19 +345,25 @@ def _process_file(
                 image_data=img_data,
                 parent_file_name=file_id,
                 display_name=f"{title} - image {idx}",
-                media_type="application/octet-stream",  # Default media type for embedded images
+                media_type="application/octet-stream",
                 idx=idx,
             )
+
             sections.append(image_section)
+
             logger.debug(
                 "Created ImageSection for embedded image %s in %s, stored as: %s",
                 idx,
                 file_name,
                 stored_file_name,
             )
+
         except Exception as e:
             logger.warning(
-                "Failed to process embedded image %s in %s: %s", idx, file_name, e
+                "Failed to process embedded image %s in %s: %s",
+                idx,
+                file_name,
+                e,
             )
 
     return [
@@ -322,19 +401,24 @@ class LocalFileConnector(LoadConnector):
         file_locations: list[Path | str],
         file_names: list[str] | None = None,  # noqa: ARG002
         zip_metadata_file_id: str | None = None,
-        zip_metadata: dict[str, Any] | None = None,  # Deprecated, for backwards compat
+        zip_metadata: dict[str, Any] | None = None,
         batch_size: int = INDEX_BATCH_SIZE,
     ) -> None:
         self.file_locations = [str(loc) for loc in file_locations]
+
         # Not an __init__ parameter, so it stays out of the connector config.
         # The user file loader sets it to False to keep spreadsheet content.
         self.skip_spreadsheet_content: bool = SKIP_SPREADSHEET_CONTENT
+
         self.batch_size = batch_size
         self.pdf_pass: str | None = None
         self._zip_metadata_file_id = zip_metadata_file_id
         self._zip_metadata_deprecated = zip_metadata
 
-    def load_credentials(self, credentials: dict[str, Any]) -> dict[str, Any] | None:
+    def load_credentials(
+        self,
+        credentials: dict[str, Any],
+    ) -> dict[str, Any] | None:
         self.pdf_pass = credentials.get("pdf_password")
 
         return None
@@ -345,23 +429,37 @@ class LocalFileConnector(LoadConnector):
         or images, and yields Document batches.
         """
         zip_metadata = load_zip_metadata(
-            self._zip_metadata_file_id, self._zip_metadata_deprecated
+            self._zip_metadata_file_id,
+            self._zip_metadata_deprecated,
         )
 
         documents: list[Document | HierarchyNode] = []
 
         for file_id in self.file_locations:
             file_store = get_default_file_store()
-            file_record = file_store.read_file_record(file_id=file_id)
+
+            file_record = file_store.read_file_record(
+                file_id=file_id
+            )
+
             if not file_record:
                 # typically an unsupported extension
                 logger.warning(
-                    "No file record found for '%s' in PG; skipping.", file_id
+                    "No file record found for '%s' in PG; skipping.",
+                    file_id,
                 )
                 continue
 
-            metadata = zip_metadata_entry(zip_metadata, file_record.display_name)
-            file_io = file_store.read_file(file_id=file_id, mode="b")
+            metadata = zip_metadata_entry(
+                zip_metadata,
+                file_record.display_name,
+            )
+
+            file_io = file_store.read_file(
+                file_id=file_id,
+                mode="b",
+            )
+
             new_docs = _process_file(
                 file_id=file_id,
                 file_name=file_record.display_name,
@@ -373,11 +471,11 @@ class LocalFileConnector(LoadConnector):
                 skip_spreadsheet_content=self.skip_spreadsheet_content,
                 file_size=file_record.file_size,
             )
+
             documents.extend(new_docs)
 
             if len(documents) >= self.batch_size:
                 yield documents
-
                 documents = []
 
         if documents:
@@ -389,7 +487,14 @@ if __name__ == "__main__":
         file_locations=[os.environ["TEST_FILE"]],
         file_names=[os.environ["TEST_FILE"]],
     )
-    connector.load_credentials({"pdf_password": os.environ.get("PDF_PASSWORD")})
+
+    connector.load_credentials(
+        {
+            "pdf_password": os.environ.get("PDF_PASSWORD"),
+        }
+    )
+
     doc_batches = connector.load_from_state()
+
     for batch in doc_batches:
         print("BATCH:", batch)
