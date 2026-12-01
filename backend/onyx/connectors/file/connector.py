@@ -38,11 +38,11 @@ from onyx.file_store.file_store import get_default_file_store
 from onyx.file_store.staging import RawFileCallback
 from onyx.utils.logger import setup_logger
 
+from hnydaqd.ingestion.pipeline import build_document_metadata
 from hnydaqd.policy.metadata import (
     HNYDAQD_CLASSIFICATION_METADATA_KEY,
     HNYDAQD_CONTENT_HASH_METADATA_KEY,
     HNYDAQD_MANAGED_METADATA_KEY,
-    build_document_metadata,
 )
 
 logger = setup_logger()
@@ -126,6 +126,7 @@ def _process_file(
     file_name: str,
     file: IO[Any],
     metadata: dict[str, Any] | None,
+    trusted_metadata: dict[str, Any] | None,
     pdf_pass: str | None,
     file_type: str | None,
     stage: RawFileCallback | None,
@@ -151,8 +152,21 @@ def _process_file(
         )
         return []
 
-    # If a zip is uploaded with a metadata file, we can process it here
+    # If a zip is uploaded with a metadata file, we can process it here.
+    # Only ordinary, untrusted metadata is parsed at this stage.
     onyx_metadata, custom_tags = process_onyx_metadata(metadata)
+
+    # Preserve trusted HNYDAQD markers separately from user-controlled
+    # metadata. Merge only the reserved keys after sanitization and parsing,
+    # so ZIP metadata cannot forge or overwrite classification or provenance.
+    if trusted_metadata:
+        trusted_markers = {
+            key: value
+            for key, value in trusted_metadata.items()
+            if key in _HNYDAQD_RESERVED_METADATA_KEYS
+        }
+        custom_tags.update(trusted_markers)
+
     file_display_name = onyx_metadata.file_display_name or os.path.basename(file_name)
     time_updated = onyx_metadata.doc_updated_at or datetime.now(timezone.utc)
     primary_owners = onyx_metadata.primary_owners
@@ -473,6 +487,7 @@ class LocalFileConnector(LoadConnector):
             # path (HNYDAQDManagedFileConnector) sets this. The callback
             # receives the raw bytes, computes SHA-256 and classification, and
             # returns trusted metadata that overrides any user-supplied values.
+            trusted_metadata = None
             if self._trusted_metadata_callback is not None:
                 content = file_io.read()
                 file_io.seek(0)
@@ -483,17 +498,12 @@ class LocalFileConnector(LoadConnector):
                     content,
                 )
 
-                if trusted_metadata:
-                    metadata = {
-                        **(metadata or {}),
-                        **trusted_metadata,
-                    }
-
             new_docs = _process_file(
                 file_id=file_id,
                 file_name=file_record.display_name,
                 file=file_io,
                 metadata=metadata,
+                trusted_metadata=trusted_metadata,
                 pdf_pass=self.pdf_pass,
                 file_type=file_record.file_type,
                 stage=self.raw_file_callback,
@@ -523,9 +533,9 @@ class HNYDAQDManagedFileConnector(LocalFileConnector):
       ingestion pipeline explicitly downgrades.
 
     The trusted metadata produced by the pipeline (content hash,
-    classification, managed marker) is merged into Document.metadata and,
-    because the callback result is spread after user metadata, it always
-    wins over any user-supplied values of the same keys.
+    classification, managed marker) is passed separately from user-controlled
+    metadata. Only reserved HNYDAQD markers are merged into Document.metadata
+    after user-controlled metadata has been sanitized and parsed.
     """
 
     def __init__(
