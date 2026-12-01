@@ -1,35 +1,32 @@
+
 ### Refreshes the pinned base image digests across the repository and opens one
 ### reviewed PR per base family when any of them moved.
 ###
-### This replaces Dependabot's `docker` ecosystem, which cannot cover this repo:
-### its Dockerfile parser rejects any `FROM` line that interpolates a variable,
-### and every base image here is prefixed with `${BASE_IMAGE_REGISTRY}` so CI can
-### route through the ECR pull-through cache. The Docker Hardened Image digests
-### are not in a Dockerfile at all -- they live in a shell heredoc in
-### .github/actions/dhi-base-images/action.yml, which no Dependabot ecosystem
-### reads.
+### This replaces Dependabot's docker ecosystem, which cannot cover this repo:
+### its Dockerfile parser rejects FROM lines that interpolate a variable,
+### and every base image here is prefixed with BASE_IMAGE_REGISTRY.
+### Docker Hardened Image digests also live in a shell heredoc in
+### .github/actions/dhi-base-images/action.yml.
 ###
 ### A family is the last segment of an image name, so a public base and its DHI
-### counterpart land in the same PR. That keeps the default base and the hardened
-### image CI substitutes for it from drifting apart, while still letting a node
-### bump merge without waiting on a python bump.
+### counterpart land in the same PR.
 
 name: Update Base Image Digests
 
 on:
   schedule:
-    - cron: "0 15 * * 1" # weekly, Monday 15:00 UTC (off the 13:00 recommended-models slot)
+    - cron: "0 15 * * 1"
   workflow_dispatch:
     inputs:
       skip-announce-families:
-        # cve-alerts.yml passes the families its #cve-reviews posts already
-        # name as fix PRs, so they are not announced a second time here.
         description: "Space-separated base families to leave out of the #ai-pr-reviews post"
         type: string
         default: ""
 
 permissions:
-  contents: read
+  contents: write
+  pull-requests: write
+  workflows: write
 
 concurrency:
   group: update-base-image-digests
@@ -40,17 +37,29 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: Check GitHub App credentials
+        id: auth
+        env:
+          APP_CLIENT_ID: ${{ vars.CHERRY_PICK_APP_ID }}
+          APP_PRIVATE_KEY: ${{ secrets.CHERRY_PICK_APP_PRIVATE_KEY }}
+        run: |
+          if [ -n "${APP_CLIENT_ID}" ] && [ -n "${APP_PRIVATE_KEY}" ]; then
+            echo "use_app=true" >> "${GITHUB_OUTPUT}"
+            echo "GitHub App credentials are available."
+          else
+            echo "use_app=false" >> "${GITHUB_OUTPUT}"
+            echo "::warning::GitHub App credentials are missing. Falling back to GITHUB_TOKEN."
+          fi
+
       - name: Mint GitHub App installation token
         id: app-token
+        if: steps.auth.outputs.use_app == 'true'
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
         with:
           client-id: ${{ vars.CHERRY_PICK_APP_ID }}
           private-key: ${{ secrets.CHERRY_PICK_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
-          # release-opal.yml pins its own `node:24` container image, so the node
-          # family touches a workflow file. GitHub rejects a push from an App that
-          # changes .github/workflows/** without this.
           permission-workflows: write
 
       - name: Checkout repository
@@ -58,35 +67,36 @@ jobs:
         with:
           persist-credentials: true
           ref: main
-          token: ${{ steps.app-token.outputs.token }}
+          token: ${{ steps.app-token.outputs.token || github.token }}
 
-      - name: Configure git identity as App
+      - name: Configure git identity
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
           APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
         run: |
-          bot_user_id="$(gh api "/users/${APP_SLUG}[bot]" --jq .id)"
-          git config user.name "${APP_SLUG}[bot]"
-          git config user.email "${bot_user_id}+${APP_SLUG}[bot]@users.noreply.github.com"
+          if [ -n "${APP_SLUG}" ]; then
+            bot_user_id="$(gh api "/users/${APP_SLUG}[bot]" --jq .id)"
+            git config user.name "${APP_SLUG}[bot]"
+            git config user.email "${bot_user_id}+${APP_SLUG}[bot]@users.noreply.github.com"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          fi
 
-      # Built from source rather than the published `onyx-devtools` wheel, so a fix
-      # to the refresher ships without waiting on an `ods/v*` release.
+      # Built from source rather than the published onyx-devtools wheel.
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # zizmor: ignore[cache-poisoning]
         with:
           go-version-file: tools/ods/go.mod
           cache-dependency-path: tools/ods/go.sum
 
-      # Authenticated Docker Hub pulls dodge the anonymous rate limit, which a run
-      # resolving this many tags would otherwise hit. `ods` reads the credentials
-      # these steps write to the Docker config.
+      # Authenticated Docker Hub pulls avoid the anonymous rate limit.
       - name: Login to Docker Hub
         uses: docker/login-action@c99871dec2022cc055c062a10cc1a1310835ceb4
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_TOKEN }}
 
-      # The DHI catalog is private. Without this the refresh fails on the dhi.io
-      # references rather than leaving them silently stale.
+      # The DHI catalog is private.
       - name: Login to Docker Hardened Images (dhi.io)
         uses: docker/login-action@c99871dec2022cc055c062a10cc1a1310835ceb4
         with:
@@ -94,8 +104,7 @@ jobs:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_TOKEN }}
 
-      # Every family resolves against this one snapshot, so a tag that moves while
-      # the run is in flight cannot leave two PRs pinning different digests.
+      # Every family resolves against the same digest snapshot.
       - name: Resolve current digests
         working-directory: tools/ods
         env:
@@ -110,13 +119,10 @@ jobs:
             sed 's/^/- /' "${RUNNER_TEMP}/stale-families.txt"
           } >> "${GITHUB_STEP_SUMMARY}"
 
-      # A fixed branch per family, force-pushed, matching update-recommended-models:
-      # the digests move week over week, so an already-open PR should carry the
-      # latest resolution rather than go stale behind a second one.
       - name: Open or update a PR per family
         id: pr
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
           CACHE_FILE: ${{ runner.temp }}/digests.json
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           SKIP_ANNOUNCE_FAMILIES: ${{ inputs.skip-announce-families }}
@@ -126,8 +132,6 @@ jobs:
             exit 0
           fi
 
-          # Read the list up front. `gh` and `git` in the body would otherwise
-          # compete with the loop for stdin.
           mapfile -t families < "${RUNNER_TEMP}/stale-families.txt"
           pr_links=""
 
@@ -147,22 +151,20 @@ jobs:
 
             git commit --all -m "chore(deps): update ${family} base image digests"
 
-            # A re-dispatch that reproduces the pins an open PR already carries
-            # is not new work: skip the push (it would retrigger the PR's CI)
-            # and the announcement. Patch-ids compare each side's own commit,
-            # so a merge moving another family's lines in a shared file does
-            # not count as a change here.
+            # Skip a push when an open PR already contains identical pins.
             same_pins=false
             if git fetch --depth=2 --quiet origin "${branch}" \
                && [ "$(git diff --unified=0 FETCH_HEAD~1 FETCH_HEAD | git patch-id | cut -d' ' -f1)" = \
                     "$(git diff --unified=0 main HEAD | git patch-id | cut -d' ' -f1)" ]; then
               same_pins=true
             fi
+
             existing_pr="$(gh pr list --state open --head "${branch}" --json number --jq '.[0].number')"
             if [ "${same_pins}" = "true" ] && [ -n "${existing_pr}" ]; then
               echo "${family} already carries identical pins in #${existing_pr}, skipping."
               continue
             fi
+
             git push --force origin "${branch}"
 
             {
@@ -171,7 +173,7 @@ jobs:
               cat "${RUNNER_TEMP}/summary-${family}.md"
               echo
               echo "Refreshes digests only. A base pinned to an immutable patch tag"
-              echo "(for example \`golang:1.27.4-alpine\`) needs a manual tag bump."
+              echo "(for example golang:1.27.4-alpine) needs a manual tag bump."
               echo
               echo "Some families touch adjacent lines of the same file, so this PR"
               echo "can conflict after another family PR merges. Re-run the workflow"
@@ -189,6 +191,7 @@ jobs:
                 --title "${title}" \
                 --body-file "${RUNNER_TEMP}/pr-body-${family}.md"
             fi
+
             pr_url="$(gh pr view "${branch}" --json url --jq .url)" || pr_url=""
             if [ -n "${pr_url}" ]; then
               gh pr edit "${pr_url}" --add-reviewer rohoswagger \
@@ -208,7 +211,7 @@ jobs:
         uses: ./.github/actions/slack-post-message
         with:
           bot-token: ${{ secrets.CVE_REVIEWS_BOT_TOKEN }}
-          channel: C0C6T9W2U3X # #ai-pr-reviews
+          channel: C0C6T9W2U3X
           text: "{mention} Please review ${{ steps.pr.outputs.links }}"
           mention: rohoswagger
 
