@@ -1,3 +1,4 @@
+
 """Tests for the HNYDAQD ingestion boundary."""
 
 import pytest
@@ -60,22 +61,24 @@ def test_oversized_file_is_rejected() -> None:
         )
 
 
-def test_explicit_synthetic_public_filename_is_public() -> None:
+def test_public_filename_does_not_downgrade_classification() -> None:
     result = process_upload(
         "public-brochure.pdf",
         b"%PDF-1.4 synthetic public document",
     )
 
-    assert result.classification == ClassificationLevel.PUBLIC
+    # User-controlled filenames cannot establish trusted PUBLIC classification.
+    assert result.classification == ClassificationLevel.RAW_SECRET
 
 
-def test_demo_filename_is_public() -> None:
+def test_demo_filename_does_not_downgrade_classification() -> None:
     result = process_upload(
         "demo-brochure.pdf",
         b"%PDF-1.4 synthetic demo document",
     )
 
-    assert result.classification == ClassificationLevel.PUBLIC
+    # Demo-like filenames are not a trusted classification authority.
+    assert result.classification == ClassificationLevel.RAW_SECRET
 
 
 def test_normal_filename_defaults_to_raw_secret() -> None:
