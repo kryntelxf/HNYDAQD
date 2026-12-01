@@ -1,3 +1,4 @@
+
 ### Refreshes the pinned base image digests across the repository and opens one
 ### reviewed PR per base family when any of them moved.
 ###
@@ -29,7 +30,6 @@ on:
 permissions:
   contents: write
   pull-requests: write
-  workflows: write
 
 concurrency:
   group: update-base-image-digests
@@ -115,7 +115,6 @@ jobs:
           go run . update-base-digests --cache-file "${CACHE_FILE}"
           go run . update-base-digests --cache-file "${CACHE_FILE}" \
             --list-stale-families > "${RUNNER_TEMP}/stale-families.txt"
-
           {
             echo "## Stale base families"
             echo
@@ -145,9 +144,7 @@ jobs:
 
           for family in "${families[@]}"; do
             [ -n "${family}" ] || continue
-
             branch="auto/base-image-digests/${family}"
-
             git switch -C "${branch}" main
 
             (
@@ -216,7 +213,6 @@ jobs:
             if [ -n "${existing_pr}" ]; then
               gh pr edit "${existing_pr}" \
                 --body-file "${RUNNER_TEMP}/pr-body-${family}.md"
-
               echo "Refreshed existing PR #${existing_pr} via force-push."
             else
               gh pr create \
