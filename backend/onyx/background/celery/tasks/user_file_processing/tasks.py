@@ -37,7 +37,7 @@ from onyx.configs.constants import (
     OnyxCeleryTask,
     OnyxRedisLocks,
 )
-from onyx.connectors.file.connector import LocalFileConnector
+from onyx.connectors.file.connector import HNYDAQDManagedFileConnector
 from onyx.connectors.models import Document, HierarchyNode
 from onyx.db.engine.sql_engine import get_session_with_current_tenant
 from onyx.db.enums import UserFileStatus
@@ -344,18 +344,24 @@ def _load_user_file_documents(
     file_name: str | None,
     tenant_id: str,
 ) -> tuple[list[Document], list[str]]:
-    """Parse a user file's blob into indexable Documents (id/source stamped), plus the ids of
-    any CSVs staged for tabular sections — the caller reaps them after indexing reads them. A
-    load failure reaps its own staged files before re-raising (the caller gets no id list)."""
-    connector = LocalFileConnector(
+    """Parse a user file through the HNYDAQD trusted ingestion boundary.
+
+    The connector reads file bytes from trusted server-side storage and runs
+    HNYDAQD classification before the resulting Document enters the indexing
+    pipeline. User-controlled metadata cannot select or forge the
+    HNYDAQD classification.
+    """
+    connector = HNYDAQDManagedFileConnector(
         file_locations=[file_id],
         file_names=[file_name] if file_name else None,
     )
     connector.load_credentials({})
+
     # User files keep their spreadsheet content regardless of the setting.
     connector.skip_spreadsheet_content = False
 
-    # User files aren't attempt-scoped, so the docfetching staging reapers don't cover them.
+    # User files aren't attempt-scoped, so the docfetching staging reapers
+    # don't cover them.
     staging_callback, staged_csv_ids = build_tracking_raw_file_callback(
         metadata={"user_file_id": str(user_file_id), "tenant_id": tenant_id}
     )
