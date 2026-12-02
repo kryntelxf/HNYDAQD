@@ -48,6 +48,11 @@ from onyx.server.utils_vector_db import require_vector_db
 from onyx.utils.logger import setup_logger
 from shared_configs.contextvars import get_current_tenant_id
 
+from hnydaqd.ingestion.onyx_document import (
+    attach_trusted_metadata,
+    classify_onyx_document,
+)
+
 logger = setup_logger()
 
 # not using /api to avoid confusion with nginx api path routing
@@ -141,6 +146,12 @@ def upsert_ingestion_doc(
         doc_info.document.doc_updated_at = datetime.now(tz=timezone.utc)
 
     document = Document.from_base(doc_info.document)
+
+    trusted_metadata = classify_onyx_document(document=document)
+    document = attach_trusted_metadata(
+        document=document,
+        trusted_metadata=trusted_metadata,
+    )
 
     target_cc_pair_id = doc_info.cc_pair_id or DEFAULT_CC_PAIR_ID
     cc_pair = get_connector_credential_pair_from_id(
