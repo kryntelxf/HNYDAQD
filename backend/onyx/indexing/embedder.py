@@ -28,12 +28,26 @@ from shared_configs.configs import (
 )
 from shared_configs.enums import EmbeddingProvider, EmbedTextType
 
+from hnydaqd.config import (
+    CLASSIFICATION_RANK,
+    ClassificationLevel,
+)
+from hnydaqd.policy.metadata import (
+    HNYDAQD_CLASSIFICATION_METADATA_KEY,
+)
+from hnydaqd.providers.onyx import (
+    assert_onyx_embedding_provider_allowed,
+)
+
+
 logger = setup_logger()
 
 
 class IndexingEmbedder(ABC):
-    """Converts chunks into chunks with embeddings. Note that one chunk may have
-    multiple embeddings associated with it."""
+    """Converts chunks into chunks with embeddings.
+
+    One chunk may have multiple embeddings associated with it.
+    """
 
     def __init__(
         self,
@@ -71,7 +85,6 @@ class IndexingEmbedder(ABC):
             api_version=api_version,
             deployment_name=deployment_name,
             reduced_dimension=reduced_dimension,
-            # The below are globally set, this flow always uses the indexing one
             server_host=INDEXING_MODEL_SERVER_HOST,
             server_port=INDEXING_MODEL_SERVER_PORT,
             retrim_content=True,
@@ -119,6 +132,48 @@ class DefaultIndexingEmbedder(IndexingEmbedder):
             embedding_model,
         )
 
+    @staticmethod
+    def _highest_hnydaqd_classification(
+        chunks: list[DocAwareChunk],
+    ) -> ClassificationLevel:
+        """Return the strictest classification in the embedding batch.
+
+        Missing or invalid classification must never silently become PUBLIC.
+        """
+
+        highest = ClassificationLevel.PUBLIC
+
+        for chunk in chunks:
+            metadata = getattr(
+                chunk.source_document,
+                "metadata",
+                None,
+            )
+
+            if not isinstance(metadata, dict):
+                level = ClassificationLevel.RAW_SECRET
+            else:
+                raw_level = metadata.get(
+                    HNYDAQD_CLASSIFICATION_METADATA_KEY,
+                    ClassificationLevel.RAW_SECRET.value,
+                )
+
+                try:
+                    level = ClassificationLevel(raw_level)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(
+                        "Invalid HNYDAQD classification metadata "
+                        f"for chunk {chunk.chunk_id}: {raw_level!r}"
+                    ) from exc
+
+            if (
+                CLASSIFICATION_RANK[level]
+                > CLASSIFICATION_RANK[highest]
+            ):
+                highest = level
+
+        return highest
+
     @log_function_time()
     def embed_chunks(
         self,
@@ -126,32 +181,46 @@ class DefaultIndexingEmbedder(IndexingEmbedder):
         tenant_id: str | None = None,
         request_id: str | None = None,
     ) -> list[IndexChunk]:
-        """Adds embeddings to the chunks, the title and metadata suffixes are added to the chunk as well
-        if they exist. If there is no space for it, it would have been thrown out at the chunking step.
-        """
-        # All chunks at this point must have some non-empty content
+        """Add embeddings to chunks after enforcing HNYDAQD policy."""
+
+        highest_classification = (
+            self._highest_hnydaqd_classification(chunks)
+        )
+
+        assert_onyx_embedding_provider_allowed(
+            (
+                self.provider_type.value
+                if self.provider_type is not None
+                else None
+            ),
+            highest_classification,
+        )
+
+        # All chunks at this point must have some non-empty content.
         flat_chunk_texts: list[str] = []
         large_chunks_present = False
+
         for chunk in chunks:
             if chunk.large_chunk_reference_ids:
                 large_chunks_present = True
+
             chunk_text = (
                 generate_enriched_content_for_chunk_embedding(chunk)
             ) or chunk.source_document.get_title_for_document_index()
 
             if not chunk_text:
-                # This should never happen, the document would have been dropped
-                # before getting to this point
-                raise ValueError(f"Chunk has no content: {chunk.to_short_descriptor()}")
+                raise ValueError(
+                    f"Chunk has no content: {chunk.to_short_descriptor()}"
+                )
 
             flat_chunk_texts.append(chunk_text)
 
             if chunk.mini_chunk_texts:
                 if chunk.large_chunk_reference_ids:
-                    # A large chunk does not contain mini chunks, if it matches the large chunk
-                    # with a high score, then mini chunks would not be used anyway
-                    # otherwise it should match the normal chunk
-                    raise RuntimeError("Large chunk contains mini chunks")
+                    raise RuntimeError(
+                        "Large chunk contains mini chunks"
+                    )
+
                 flat_chunk_texts.extend(chunk.mini_chunk_texts)
 
         embeddings = self.embedding_model.encode(
@@ -162,15 +231,20 @@ class DefaultIndexingEmbedder(IndexingEmbedder):
             request_id=request_id,
         )
 
-        # Mapping embeddings to chunks
+        # Map embeddings back to their original chunks.
         embedded_chunks: list[IndexChunk] = []
         embedding_ind_start = 0
+
         for chunk in chunks:
             num_embeddings = 1 + (
-                len(chunk.mini_chunk_texts) if chunk.mini_chunk_texts else 0
+                len(chunk.mini_chunk_texts)
+                if chunk.mini_chunk_texts
+                else 0
             )
+
             chunk_embeddings = embeddings[
-                embedding_ind_start : embedding_ind_start + num_embeddings
+                embedding_ind_start:
+                embedding_ind_start + num_embeddings
             ]
 
             new_embedded_chunk = IndexChunk.model_construct(
@@ -180,6 +254,7 @@ class DefaultIndexingEmbedder(IndexingEmbedder):
                     mini_chunk_embeddings=chunk_embeddings[1:],
                 ),
             )
+
             embedded_chunks.append(new_embedded_chunk)
             embedding_ind_start += num_embeddings
 
@@ -219,41 +294,43 @@ def embed_chunks_with_failure_handling(
     tenant_id: str | None = None,
     request_id: str | None = None,
 ) -> tuple[list[IndexChunk], list[ConnectorFailure]]:
-    """Tries to embed all chunks in one large batch. If that batch fails for any reason,
-    goes document by document to isolate the failure(s). A rate limit wait that
-    times out fails every remaining document at once: retrying each document
-    would wait the full time limit again.
-    """
+    """Embed a batch, then retry individually to isolate failures.
 
-    # TODO(rkuo): this doesn't disambiguate calls to the model server on retries.
-    # Improve this if needed.
+    A rate-limit wait timeout fails every remaining document at once.
+    """
 
     wait_timeout: EmbeddingWaitTimeoutError | None = None
 
-    # First try to embed all chunks in one batch
     try:
         return (
             embedder.embed_chunks(
-                chunks=chunks, tenant_id=tenant_id, request_id=request_id
+                chunks=chunks,
+                tenant_id=tenant_id,
+                request_id=request_id,
             ),
             [],
         )
-    except ConnectorStopSignal as e:
+    except ConnectorStopSignal as exc:
         logger.warning(
-            "Connector stop signal detected in embed_chunks_with_failure_handling"
+            "Connector stop signal detected in "
+            "embed_chunks_with_failure_handling"
         )
-        raise e
-    except EmbeddingWaitTimeoutError as e:
-        logger.error("Embedding rate limit wait timed out; failing the batch: %s", e)
-        sentry_sdk.capture_exception(e)
-        wait_timeout = e
+        raise exc
+    except EmbeddingWaitTimeoutError as exc:
+        logger.error(
+            "Embedding rate limit wait timed out; failing the batch: %s",
+            exc,
+        )
+        sentry_sdk.capture_exception(exc)
+        wait_timeout = exc
     except Exception:
-        logger.exception("Failed to embed chunk batch. Trying individual docs.")
-        # wait a couple seconds to let any rate limits or temporary issues resolve
+        logger.exception(
+            "Failed to embed chunk batch. Trying individual docs."
+        )
         time.sleep(2)
 
-    # Try embedding each document's chunks individually
     chunks_by_doc: dict[str, list[DocAwareChunk]] = defaultdict(list)
+
     for chunk in chunks:
         chunks_by_doc[chunk.source_document.id].append(chunk)
 
@@ -262,42 +339,85 @@ def embed_chunks_with_failure_handling(
 
     for doc_id, chunks_for_doc in chunks_by_doc.items():
         if wait_timeout is not None:
-            failures.append(_document_failure(doc_id, chunks_for_doc, wait_timeout))
+            failures.append(
+                _document_failure(
+                    doc_id,
+                    chunks_for_doc,
+                    wait_timeout,
+                )
+            )
             continue
+
         try:
             doc_embedded_chunks = embedder.embed_chunks(
-                chunks=chunks_for_doc, tenant_id=tenant_id, request_id=request_id
+                chunks=chunks_for_doc,
+                tenant_id=tenant_id,
+                request_id=request_id,
             )
+
             embedded_chunks.extend(doc_embedded_chunks)
-        except EmbeddingWaitTimeoutError as e:
+
+        except EmbeddingWaitTimeoutError as exc:
             logger.error(
-                "Embedding rate limit wait timed out; failing the batch: %s", e
+                "Embedding rate limit wait timed out; failing the batch: %s",
+                exc,
             )
-            sentry_sdk.capture_exception(e)
-            wait_timeout = e
-            failures.append(_document_failure(doc_id, chunks_for_doc, e))
-        except Exception as e:
+            sentry_sdk.capture_exception(exc)
+            wait_timeout = exc
+
+            failures.append(
+                _document_failure(
+                    doc_id,
+                    chunks_for_doc,
+                    exc,
+                )
+            )
+
+        except Exception as exc:
             with sentry_sdk.new_scope() as scope:
                 scope.set_tag("stage", "embedding")
                 scope.set_tag("doc_id", doc_id)
+
                 if tenant_id:
                     scope.set_tag("tenant_id", tenant_id)
-                scope.fingerprint = ["embedding-failure", type(e).__name__]
-                sentry_sdk.capture_exception(e)
-            logger.exception("Failed to embed chunks for document '%s'", doc_id)
-            failures.append(_document_failure(doc_id, chunks_for_doc, e))
+
+                scope.fingerprint = [
+                    "embedding-failure",
+                    type(exc).__name__,
+                ]
+
+                sentry_sdk.capture_exception(exc)
+
+            logger.exception(
+                "Failed to embed chunks for document '%s'",
+                doc_id,
+            )
+
+            failures.append(
+                _document_failure(
+                    doc_id,
+                    chunks_for_doc,
+                    exc,
+                )
+            )
 
     return embedded_chunks, failures
 
 
 def _document_failure(
-    doc_id: str, chunks_for_doc: list[DocAwareChunk], error: Exception
+    doc_id: str,
+    chunks_for_doc: list[DocAwareChunk],
+    error: Exception,
 ) -> ConnectorFailure:
     return ConnectorFailure(
         failed_document=DocumentFailure(
             document_id=doc_id,
-            document_link=chunks_for_doc[0].get_link() if chunks_for_doc else None,
+            document_link=(
+                chunks_for_doc[0].get_link()
+                if chunks_for_doc
+                else None
+            ),
         ),
         failure_message=str(error),
         exception=error,
-    )
+)
