@@ -5,6 +5,7 @@ from uuid import UUID
 from hnydaqd.policy.onyx_gate import llm_provider_name
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
+
 from onyx.auth.oauth_token_manager import OAuthTokenManager
 from onyx.configs.app_configs import DISABLE_VECTOR_DB
 from onyx.configs.constants import DEFAULT_PERSONA_ID
@@ -285,8 +286,21 @@ def _construct_tools_impl(
             auto_detect_filters=config.auto_detect_filters,
         )
 
-    open_url_web_fetch_disabled = should_disable_open_url_web_fetch(
-        configuration.tools, allowed_tool_ids
+    # HNYDAQD: remove third-party-facing tools when this turn's model may hold
+    # sensitive context (prevents exfiltration through tool arguments).
+    from hnydaqd.policy.egress import (
+        EXTERNAL_IN_CODE_TOOL_NAMES,
+        external_tools_blocked,
+    )
+
+    hny_block_external_tools = external_tools_blocked(
+        user_id=str(user.id) if getattr(user, "id", None) else "anonymous",
+        llm_provider=llm_provider_name(llm),
+    )
+
+    open_url_web_fetch_disabled = (
+        should_disable_open_url_web_fetch(configuration.tools, allowed_tool_ids)
+        or hny_block_external_tools
     )
 
     added_search_tool = False
@@ -299,9 +313,12 @@ def _construct_tools_impl(
             continue
 
         # If allowed_tool_ids is specified, skip tools not in the allowed list
-        if (
-            allowed_tool_ids is not None
-            and db_tool_model.id not in allowed_tool_ids
+        if allowed_tool_ids is not None and db_tool_model.id not in allowed_tool_ids:
+            continue
+
+        # HNYDAQD: custom OpenAPI and MCP tools talk to third parties.
+        if hny_block_external_tools and (
+            db_tool_model.openapi_schema or db_tool_model.mcp_server_id
         ):
             continue
 
@@ -322,6 +339,13 @@ def _construct_tools_impl(
                     "Skipping tool %s because it is not available",
                     tool_cls.__name__,
                 )
+                continue
+
+            # HNYDAQD: built-in tools that call third-party services.
+            if (
+                hny_block_external_tools
+                and tool_cls.__name__ in EXTERNAL_IN_CODE_TOOL_NAMES
+            ):
                 continue
 
             # Handle Internal Search Tool
