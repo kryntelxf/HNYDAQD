@@ -881,6 +881,34 @@ class SearchTool(Tool):
             tool_call_id=invocation.call_id,
         )
 
+    def _apply_hnydaqd_gate(
+        self, chunks: list[InferenceChunk]
+    ) -> list[InferenceChunk]:
+        """Drop chunks the user/LLM combination may not receive (HNYDAQD)."""
+        from hnydaqd.identity.onyx_user import resolve_hnydaqd_role
+        from hnydaqd.policy.retrieval import gate_retrieved_chunks
+
+        providers: list[str] = []
+        try:
+            providers.append(self.llm.config.model_provider)
+        except Exception:
+            # Unknown provider is classified EXTERNAL, i.e. fail closed.
+            providers.append("unknown")
+        if self._selection_llm_factory is not None:
+            try:
+                providers.append(self._selection_llm_factory().config.model_provider)
+            except Exception:
+                logger.debug("HNYDAQD gate: selection model unavailable", exc_info=True)
+
+        decision = gate_retrieved_chunks(
+            chunks,
+            user_id=str(self.user.id) if self.user.id else "anonymous",
+            user_role=resolve_hnydaqd_role(self.user),
+            llm_providers=providers,
+            purpose="search_tool",
+        )
+        return decision.allowed
+
     def _build_search_result(
         self,
         *,
@@ -1348,6 +1376,11 @@ class SearchTool(Tool):
             weights=search_weights,
             id_extractor=lambda chunk: f"{chunk.document_id}_{chunk.chunk_id}",
         )
+
+        # HNYDAQD: single classification gate per tool invocation, after all
+        # expanded queries and federated results are fused and BEFORE any LLM
+        # (selection model, section expansion, answering model) sees content.
+        top_chunks = self._apply_hnydaqd_gate(top_chunks)
 
         # We can disregard all of the chunks that exceed the num_hits parameter since it's not valid to have
         # documents/contents from things that aren't returned to the user on the frontend
