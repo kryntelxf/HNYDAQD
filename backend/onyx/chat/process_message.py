@@ -810,6 +810,26 @@ def prepare_chat_turn(
                 if accepted_text is not None
                 else set()
             )
+        
+        # HNYDAQD: user/project files bypass the document index, so enforce the
+        # user-file classification once per turn, before any file is loaded.
+        from hnydaqd.policy.onyx_gate import llm_provider_name
+        from hnydaqd.policy.user_files import check_user_files_for_providers
+
+        hny_file_decision = check_user_files_for_providers(
+            user_id=str(user.id) if user.id else "anonymous",
+            llm_providers=[llm_provider_name(llm) for llm, _ in selected_models],
+            file_count=len(file_inputs) + len(context_user_files),
+        )
+        if not hny_file_decision.allowed:
+            raise OnyxError(
+                OnyxErrorCode.INSUFFICIENT_PERMISSIONS,
+                "Attached or project files are classified "
+                f"{hny_file_decision.classification.value} and cannot be sent to the "
+                "selected model provider. Choose an approved private model or "
+                "remove the files.",
+            )
+
         loaded_files = load_chat_files(file_inputs, text_file_ids=text_file_ids)
         chat_files_for_tools = convert_loaded_files_to_chat_files(loaded_files)
         chat_files_for_tools.extend(
