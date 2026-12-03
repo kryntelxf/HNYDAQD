@@ -17,6 +17,7 @@ from onyx.connectors.models import (
     Document,
     HierarchyNode,
 )
+from hnydaqd.policy.metadata import strip_reserved_metadata
 from onyx.utils.logger import setup_logger
 
 logger = setup_logger()
@@ -184,6 +185,7 @@ class ConnectorRunner(Generic[CT]):
                     next_checkpoint = loop_checkpoint
 
                     if document is not None:
+                        self._strip_untrusted_hnydaqd_metadata(document)
                         self.doc_batch.append(document)
 
                     if hierarchy_node is not None:
@@ -258,6 +260,22 @@ class ConnectorRunner(Generic[CT]):
             logger.error("Error in connector. type: %s", type(e).__name__)
             raise
 
+    def _strip_untrusted_hnydaqd_metadata(self, document: Document) -> None:
+        """Drop reserved HNYDAQD keys a source tried to set (spoofed trust).
+
+        Only the HNYDAQD-wired file connector (it has a trusted metadata
+        callback) may emit these keys; every other connector is untrusted.
+        """
+        if getattr(self.connector, "_trusted_metadata_callback", None) is not None:
+            return
+        removed = strip_reserved_metadata(document.metadata)
+        if removed:
+            logger.warning(
+                "HNYDAQD: stripped %d reserved metadata key(s) from a %s document",
+                removed,
+                type(self.connector).__name__,
+            )
+
     def _separate_batch(
         self, batch: list[Document | HierarchyNode]
     ) -> tuple[list[Document], list[HierarchyNode]]:
@@ -266,6 +284,7 @@ class ConnectorRunner(Generic[CT]):
         nodes: list[HierarchyNode] = []
         for item in batch:
             if isinstance(item, Document):
+                self._strip_untrusted_hnydaqd_metadata(item)
                 docs.append(item)
             elif isinstance(item, HierarchyNode):
                 nodes.append(item)
