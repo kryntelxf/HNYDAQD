@@ -1,6 +1,7 @@
 import hashlib
 import json
 import logging
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional
@@ -47,6 +48,8 @@ class AuditSink:
     def __init__(self) -> None:
         self._records: List[AuditRecord] = []
         self._last_hash: str = "0" * 64  # genesis hash
+        # Search runs in parallel threads; the hash chain must be serialized.
+        self._lock = threading.Lock()
 
     def record(
         self,
@@ -54,15 +57,16 @@ class AuditSink:
         actor_id: str,
         details: Optional[Dict[str, Any]] = None,
     ) -> AuditRecord:
-        record = AuditRecord(
-            event_type=event_type,
-            actor_id=actor_id,
-            details=details or {},
-            previous_hash=self._last_hash,
-        )
-        record.record_hash = record.compute_hash()
-        self._records.append(record)
-        self._last_hash = record.record_hash
+        with self._lock:
+            record = AuditRecord(
+                event_type=event_type,
+                actor_id=actor_id,
+                details=details or {},
+                previous_hash=self._last_hash,
+            )
+            record.record_hash = record.compute_hash()
+            self._records.append(record)
+            self._last_hash = record.record_hash
 
         logger.debug(
             "Audit: %s oleh %s (hash=%s)",
