@@ -6,6 +6,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from typing_extensions import override
 
+from hnydaqd.policy.onyx_gate import UNKNOWN_PROVIDER, gate_chunks_for_user
 from onyx.access.access import censor_chunks_for_user
 from onyx.agents.tools import ToolInvocation, ToolProgress
 from onyx.configs.app_configs import DISABLE_VECTOR_DB
@@ -391,6 +392,8 @@ class OpenURLTool(Tool):
         user: User,
         content_provider: WebContentProvider | None = None,
         web_fetch_disabled: bool = False,
+        # HNYDAQD: provider of the answering LLM; None is treated as EXTERNAL.
+        llm_provider: str | None = None,
     ) -> None:
         """Initialize the OpenURLTool.
 
@@ -404,11 +407,14 @@ class OpenURLTool(Tool):
             web_fetch_disabled: When True (e.g. the user turned Web Search off
                 for the chat), URLs are only served from indexed documents —
                 the live-crawl path is never used.
+            llm_provider: HNYDAQD classification gate — provider name of the
+                answering LLM. None fails closed as EXTERNAL.
         """
         self._id = tool_id
         self._document_index = document_index
         self._user = user
         self._web_fetch_disabled = web_fetch_disabled
+        self._llm_provider = llm_provider
 
         self._provider: WebContentProvider | None
         if content_provider is not None:
@@ -745,6 +751,14 @@ class OpenURLTool(Tool):
                 sections=[],
                 missing_document_ids=[req.document_id for req in all_requests],
             )
+
+        # HNYDAQD: classification gate before indexed content reaches the LLM.
+        chunks = gate_chunks_for_user(
+            chunks,
+            user=self._user,
+            llm_providers=[self._llm_provider or UNKNOWN_PROVIDER],
+            purpose="open_url_tool",
+        )
 
         chunk_map: dict[str, list] = defaultdict(list)
         for chunk in chunks:
