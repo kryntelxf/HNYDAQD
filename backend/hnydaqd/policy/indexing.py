@@ -8,9 +8,7 @@ from hnydaqd.config import (
     CLASSIFICATION_RANK,
     ClassificationLevel,
 )
-from hnydaqd.policy.metadata import (
-    HNYDAQD_CLASSIFICATION_METADATA_KEY,
-)
+from hnydaqd.policy.retrieval import classification_from_metadata
 from hnydaqd.providers.onyx import (
     assert_onyx_llm_provider_allowed,
 )
@@ -21,30 +19,11 @@ def _document_classification(
 ) -> ClassificationLevel:
     """Read classification from a document.
 
-    Missing or malformed metadata fails closed.
+    Uses the same trust rules as the retrieval gate: the document must carry
+    the managed marker, and missing/malformed metadata fails closed.
     """
 
-    metadata = getattr(
-        document,
-        "metadata",
-        None,
-    )
-
-    if not isinstance(metadata, dict):
-        return ClassificationLevel.RAW_SECRET
-
-    raw_level = metadata.get(
-        HNYDAQD_CLASSIFICATION_METADATA_KEY,
-        ClassificationLevel.RAW_SECRET.value,
-    )
-
-    try:
-        return ClassificationLevel(raw_level)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(
-            "Invalid HNYDAQD classification metadata: "
-            f"{raw_level!r}"
-        ) from exc
+    return classification_from_metadata(getattr(document, "metadata", None))
 
 
 def highest_document_classification(
