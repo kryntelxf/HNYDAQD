@@ -885,29 +885,39 @@ class SearchTool(Tool):
         self, chunks: list[InferenceChunk]
     ) -> list[InferenceChunk]:
         """Drop chunks the user/LLM combination may not receive (HNYDAQD)."""
-        from hnydaqd.identity.onyx_user import resolve_hnydaqd_role
-        from hnydaqd.policy.retrieval import gate_retrieved_chunks
+        from hnydaqd.policy.onyx_gate import (
+            DECISION_MODEL_PROVIDER,
+            UNKNOWN_PROVIDER,
+            gate_chunks_for_user,
+            llm_provider_name,
+        )
 
-        providers: list[str] = []
-        try:
-            providers.append(self.llm.config.model_provider)
-        except Exception:
-            # Unknown provider is classified EXTERNAL, i.e. fail closed.
-            providers.append("unknown")
+        # Retrieval-only results are shown to the user and never reach an LLM,
+        # so only the role clearance applies there.
+        if self.retrieval_only:
+            return gate_chunks_for_user(
+                chunks,
+                user=self.user,
+                llm_providers=[],
+                purpose="search_tool_retrieval_only",
+            )
+
+        providers = [llm_provider_name(self.llm)]
         if self._selection_llm_factory is not None:
             try:
-                providers.append(self._selection_llm_factory().config.model_provider)
+                providers.append(llm_provider_name(self._selection_llm_factory()))
             except Exception:
-                logger.debug("HNYDAQD gate: selection model unavailable", exc_info=True)
+                providers.append(UNKNOWN_PROVIDER)
+        # The hosted decision model also receives chunk text for reranking.
+        if self._resolve_decision_client() is not None:
+            providers.append(DECISION_MODEL_PROVIDER)
 
-        decision = gate_retrieved_chunks(
+        return gate_chunks_for_user(
             chunks,
-            user_id=str(self.user.id) if self.user.id else "anonymous",
-            user_role=resolve_hnydaqd_role(self.user),
+            user=self.user,
             llm_providers=providers,
             purpose="search_tool",
         )
-        return decision.allowed
 
     def _build_search_result(
         self,
