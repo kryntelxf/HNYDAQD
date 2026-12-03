@@ -1,0 +1,51 @@
+"""Thin Onyx-facing helpers around the retrieval gate.
+
+Keeps the Onyx call sites to one line each. Onyx objects are only duck-typed
+here (user.id, llm.config.model_provider); nothing from Onyx is imported.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
+from typing import Any, TypeVar
+
+from hnydaqd.identity.onyx_user import resolve_hnydaqd_role
+from hnydaqd.policy.retrieval import gate_retrieved_chunks
+
+T = TypeVar("T")
+
+# Token for the search "decision model" (a hosted ranking API). Treated as an
+# EXTERNAL provider unless the operator lists it in HNYDAQD_PRIVATE_LLM_PROVIDERS.
+DECISION_MODEL_PROVIDER = "decision_model"
+UNKNOWN_PROVIDER = "unknown"
+
+
+def llm_provider_name(llm: Any) -> str:
+    """Provider name of an Onyx LLM; unknown => EXTERNAL (fail closed)."""
+    try:
+        name = llm.config.model_provider
+        return str(name) if name else UNKNOWN_PROVIDER
+    except Exception:  # noqa: BLE001
+        return UNKNOWN_PROVIDER
+
+
+def gate_chunks_for_user(
+    chunks: Sequence[T],
+    *,
+    user: Any,
+    llm_providers: Iterable[str],
+    purpose: str,
+) -> list[T]:
+    """Return only the chunks this user may expose to ALL given providers.
+
+    Pass an empty provider list for direct display to the user (no LLM).
+    """
+    user_id = getattr(user, "id", None)
+    decision = gate_retrieved_chunks(
+        chunks,
+        user_id=str(user_id) if user_id else "anonymous",
+        user_role=resolve_hnydaqd_role(user),
+        llm_providers=llm_providers,
+        purpose=purpose,
+    )
+    return decision.allowed
