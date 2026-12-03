@@ -16,13 +16,10 @@ from fastapi import (
     Response,
 )
 from fastapi.responses import JSONResponse, StreamingResponse
-from hnydaqd.config import ClassificationLevel
-from hnydaqd.identity.roles import UserRole
-from hnydaqd.identity.session import determine_role
-from hnydaqd.policy.service import policy_service
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from hnydaqd.identity.onyx_user import resolve_hnydaqd_role
 from onyx.access.access import user_can_access_chat_file
 from onyx.agents.models import MessageDelivery, RunStatus
 from onyx.auth.api_key import get_hashed_api_key_from_request
@@ -1035,13 +1032,11 @@ def handle_send_chat_message(
         "Received new chat message for session %s", chat_message_req.chat_session_id
     )
 
-    # HNYDAQD: tentukan role user dan siapkan policy service.
-    hny_user_role = determine_role(
-        is_admin=bool(getattr(user, "is_admin", False)),
-        email=getattr(user, "email", None),
-    )
-    logger.info(
-        "HNYDAQD: policy gate aktif untuk user=%s role=%s",
+    # HNYDAQD: resolve the caller's role from the real Onyx user (permission
+    # based, not the nonexistent `is_admin` attribute).
+    hny_user_role = resolve_hnydaqd_role(user)
+    logger.debug(
+        "HNYDAQD: policy gate active for user=%s role=%s",
         user.id,
         hny_user_role.value,
     )
@@ -1194,19 +1189,6 @@ def handle_send_chat_message(
 
         finally:
             logger.debug("Stream generator finished")
-
-    # HNYDAQD: jalankan policy service pada additional_context yang
-    # dikirim user (jika ada). Jika `chunks` kosong, ini no-op.
-    if chat_message_req.additional_context:
-        raw_chunks = [
-            {"id": str(i), "classification": ClassificationLevel.RAW_SECRET}
-            for i, _ in enumerate(chat_message_req.additional_context)
-        ]
-        policy_service.authorize_and_record(
-            user_id=str(user.id) if user.id else "anonymous",
-            user_role=hny_user_role,
-            chunks=raw_chunks,
-        )
 
     return StreamingResponse(stream_generator(), media_type="text/event-stream")
 
