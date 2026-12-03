@@ -32,9 +32,7 @@ from hnydaqd.config import (
     CLASSIFICATION_RANK,
     ClassificationLevel,
 )
-from hnydaqd.policy.metadata import (
-    HNYDAQD_CLASSIFICATION_METADATA_KEY,
-)
+from hnydaqd.policy.retrieval import classification_from_metadata
 from hnydaqd.providers.onyx import (
     assert_onyx_embedding_provider_allowed,
 )
@@ -144,28 +142,10 @@ class DefaultIndexingEmbedder(IndexingEmbedder):
         highest = ClassificationLevel.PUBLIC
 
         for chunk in chunks:
-            metadata = getattr(
-                chunk.source_document,
-                "metadata",
-                None,
+            # Same trust rules as the retrieval gate (managed marker required).
+            level = classification_from_metadata(
+                getattr(chunk.source_document, "metadata", None)
             )
-
-            if not isinstance(metadata, dict):
-                level = ClassificationLevel.RAW_SECRET
-            else:
-                raw_level = metadata.get(
-                    HNYDAQD_CLASSIFICATION_METADATA_KEY,
-                    ClassificationLevel.RAW_SECRET.value,
-                )
-
-                try:
-                    level = ClassificationLevel(raw_level)
-                except (TypeError, ValueError) as exc:
-                    raise ValueError(
-                        "Invalid HNYDAQD classification metadata "
-                        f"for chunk {chunk.chunk_id}: {raw_level!r}"
-                    ) from exc
-
             if (
                 CLASSIFICATION_RANK[level]
                 > CLASSIFICATION_RANK[highest]
