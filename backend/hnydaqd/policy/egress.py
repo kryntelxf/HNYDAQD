@@ -1,0 +1,71 @@
+"""Tool-egress guard: keep sensitive context away from external tools.
+
+Problem: once a turn runs on a provider that may receive content above
+INTERNAL (private / enterprise-safe), that content can sit in the model context.
+Any tool that sends data to a third party (MCP servers, custom OpenAPI tools,
+web search, URL fetch, image generation) could then carry it out in its
+arguments. Prompt injection makes this a realistic exfiltration path.
+
+Rule (stateless, no per-turn taint tracking):
+  If the turn's LLM may hold more than INTERNAL, external tools are removed
+  from that turn unless the operator explicitly acknowledges the risk with
+  HNYDAQD_ALLOW_EXTERNAL_TOOLS_ON_PRIVATE_LLM=true.
+
+This is deliberately blunt and conservative; per-tool allow-lists are a later
+refinement. No Onyx imports: unit-testable in isolation.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+
+from hnydaqd.audit.events import AuditEventType
+from hnydaqd.audit.sink import default_audit_sink
+from hnydaqd.config import CLASSIFICATION_RANK, ClassificationLevel
+from hnydaqd.policy.retrieval import MODE_ENFORCE, MODE_OFF, gate_mode, provider_ceiling
+
+logger = logging.getLogger(__name__)
+
+ALLOW_EXTERNAL_TOOLS_ENV = "HNYDAQD_ALLOW_EXTERNAL_TOOLS_ON_PRIVATE_LLM"
+
+# In-code Onyx tools that send data to third parties. MCP servers and custom
+# OpenAPI tools are identified by the caller (they are not classes).
+EXTERNAL_IN_CODE_TOOL_NAMES = frozenset({"ImageGenerationTool", "WebSearchTool"})
+
+
+def _acknowledged() -> bool:
+    return os.environ.get(ALLOW_EXTERNAL_TOOLS_ENV, "").strip().lower() == "true"
+
+
+def external_tools_blocked(*, user_id: str, llm_provider: str) -> bool:
+    """True when external tools must be removed from a turn on this provider."""
+    mode = gate_mode()
+    if mode == MODE_OFF:
+        return False
+
+    ceiling = provider_ceiling(llm_provider)
+    if CLASSIFICATION_RANK[ceiling] <= CLASSIFICATION_RANK[ClassificationLevel.INTERNAL]:
+        return False  # model can never hold sensitive context
+    if _acknowledged():
+        return False
+
+    default_audit_sink.record(
+        event_type=AuditEventType.ACCESS_DENIED,
+        actor_id=user_id,
+        details={
+            "purpose": "external_tool_egress",
+            "mode": mode,
+            "enforced": mode == MODE_ENFORCE,
+            "provider": llm_provider,
+            "provider_ceiling": ceiling.value,
+        },
+    )
+    logger.warning(
+        "HNYDAQD egress guard (%s): external tools %s for provider %s (ceiling %s)",
+        mode,
+        "removed" if mode == MODE_ENFORCE else "would be removed",
+        llm_provider,
+        ceiling.value,
+    )
+    return mode == MODE_ENFORCE
