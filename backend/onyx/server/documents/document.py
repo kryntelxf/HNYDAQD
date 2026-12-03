@@ -101,6 +101,16 @@ def get_chunk_info(
         user,
     )
 
+    # HNYDAQD: role clearance applies to content shown directly to the user.
+    from hnydaqd.policy.onyx_gate import gate_chunks_for_user
+
+    inference_chunks = gate_chunks_for_user(
+        inference_chunks,
+        user=user,
+        llm_providers=[],
+        purpose="chunk_info_api",
+    )
+
     if not inference_chunks:
         raise HTTPException(status_code=404, detail="Chunk not found")
 
