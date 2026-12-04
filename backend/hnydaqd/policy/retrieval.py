@@ -27,6 +27,7 @@ from typing import Any, Generic, TypeVar
 from hnydaqd.audit.events import AuditEventType
 from hnydaqd.audit.sink import default_audit_sink
 from hnydaqd.config import CLASSIFICATION_RANK, ClassificationLevel
+from hnydaqd.dlp.fingerprint import no_verbatim_level, register_protected_text
 from hnydaqd.identity.roles import ROLE_MAX_CLEARANCE, UserRole
 from hnydaqd.policy.metadata import (
     HNYDAQD_CLASSIFICATION_METADATA_KEY,
@@ -184,6 +185,10 @@ def gate_retrieved_chunks(
             ceiling.value,
         )
 
+    # Output DLP: remember what was released to the model at/above the
+    # no-verbatim level so the answer stream cannot echo it word for word.
+    _register_for_output_dlp(allowed if mode == MODE_ENFORCE else list(chunks))
+
     if mode == MODE_AUDIT:
         return GateDecision(
             allowed=list(chunks),
@@ -199,4 +204,17 @@ def gate_retrieved_chunks(
         ceiling=ceiling,
         mode=mode,
         blocked_by_level=blocked_by_level,
-)
+    )
+
+
+def _register_for_output_dlp(released: Sequence[Any]) -> None:
+    threshold = CLASSIFICATION_RANK[no_verbatim_level()]
+    for chunk in released:
+        try:
+            if CLASSIFICATION_RANK[_chunk_level(chunk)] < threshold:
+                continue
+            content = getattr(chunk, "content", None)
+            if isinstance(content, str) and content:
+                register_protected_text(content)
+        except Exception:  # noqa: BLE001 - DLP registration must never break search
+            logger.debug("HNYDAQD DLP registration failed", exc_info=True)
