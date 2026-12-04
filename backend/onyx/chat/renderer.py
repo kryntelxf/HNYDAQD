@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 
+from hnydaqd.dlp.fingerprint import StreamingLeakScanner
 from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
 from typing_extensions import override
 
@@ -173,6 +174,9 @@ class MessageRenderer:
         self._raw_text = ""
         self._raw_thinking = ""
         self._finished = False
+        # HNYDAQD: verbatim-leak DLP, one scanner per visible text stream.
+        self._dlp_answer = StreamingLeakScanner()
+        self._dlp_reasoning = StreamingLeakScanner()
         self.tool_placements: dict[str, Placement] = {}
         self._last_tool_placement: Placement | None = None
         self._argument_streams: dict[int, ToolCall] = {}
@@ -194,9 +198,24 @@ class MessageRenderer:
     def answer_started(self) -> bool:
         return bool(self.answer)
 
-    def _append(self, text: str, *, thinking: bool = False) -> list[packets.Packet]:
+    def _dlp_flush(self, *, thinking: bool) -> list[packets.Packet]:
+        """Release text the DLP scanner held back at the end of a stream."""
+        scanner = self._dlp_reasoning if thinking else self._dlp_answer
+        tail = scanner.flush()
+        return self._append(tail, thinking=thinking, dlp_checked=True) if tail else []
+
+    def _append(
+        self, text: str, *, thinking: bool = False, dlp_checked: bool = False
+    ) -> list[packets.Packet]:
         if not text or self.settings.mode == PresentationMode.SILENT:
             return []
+        if not dlp_checked:
+            # HNYDAQD: redact verbatim protected content before it is emitted
+            # or persisted (self.answer / self.reasoning are filled below).
+            scanner = self._dlp_reasoning if thinking else self._dlp_answer
+            text = scanner.feed(text)
+            if not text:
+                return []
         # Tool tabs cannot span an intervening text or reasoning section.
         self._last_tool_placement = None
         if self.settings.mode == PresentationMode.CODING_THINKING or (
@@ -438,6 +457,7 @@ class MessageRenderer:
             and self.settings.citation_mode != CitationMode.REMOVE
         ):
             result.extend(self._append(text))
+            result.extend(self._dlp_flush(thinking=False))
             if self._answer_placement is not None:
                 result.append(
                     packets.Packet(
@@ -451,6 +471,7 @@ class MessageRenderer:
         if self.settings.mode not in (PresentationMode.ANSWER, PresentationMode.PLAN):
             return []
         result = self._content(None)
+        result.extend(self._dlp_flush(thinking=False))
         if self._answer_placement is not None:
             result.append(
                 packets.Packet(
@@ -461,11 +482,12 @@ class MessageRenderer:
         return result
 
     def _close_reasoning(self) -> list[packets.Packet]:
+        flushed = self._dlp_flush(thinking=True)
         if self._reasoning_placement is None:
-            return []
+            return flushed
         placement = self._reasoning_placement
         self._reasoning_placement = None
-        return [
+        return flushed + [
             packets.Packet(placement=placement, obj=packets.ReasoningDone()),
             packets.Packet(placement=placement, obj=packets.SectionEnd()),
         ]
@@ -475,6 +497,7 @@ class MessageRenderer:
             return []
         self._finished = True
         result = self._content(None)
+        result.extend(self._dlp_flush(thinking=False))
         result.extend(self._close_reasoning())
         if self._answer_placement is not None:
             if self.settings.mode == PresentationMode.REPORT:
