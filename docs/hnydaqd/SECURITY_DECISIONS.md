@@ -1,45 +1,47 @@
 # HNYDAQD Security Decisions
 
-This log records the decisions that shaped the HNYDAQD layer. Each decision
-references the source file that implements it.
+## SD-001: Extend Onyx, keep its ACL
+Onyx ACL answers "may this user access this resource". HNYDAQD adds "may this
+exact content go to this exact model, tool, or screen now". Both are required.
+Changes to Onyx are small hooks that call into `backend/hnydaqd/`.
 
-## SD-001: Extend Onyx, do not fork it
-- Status: implemented in `backend/hnydaqd/`.
-- Reason: Onyx's 10,000+ file codebase is mature. Rewriting auth, indexing,
-  or connectors would be months of work with no security benefit.
-- Consequence: all HNYDAQD changes are additive; upstream can be updated.
+## SD-002: The LLM is never the security boundary
+Classification comes only from trusted metadata written by HNYDAQD ingestion.
+Missing, malformed, or unmanaged metadata is RAW_SECRET. Users and models cannot
+reclassify content.
 
-## SD-002: Real encryption replaces the FOSS no-op
-- Status: implemented in `backend/hnydaqd/encryption/envelope.py`.
-- Reason: Onyx's `backend/onyx/utils/encryption.py` returns plaintext.
-- Consequence: every confidential field must call `EnvelopeEncryption`
-  explicitly; the FOSS helper is untouched for backwards compatibility.
+## SD-003: Effective ceiling = min(role clearance, every provider ceiling)
+An OWNER on an external model still receives at most INTERNAL. Every model that
+will see the content (answering model, selection model, hosted decision model)
+is counted. Unknown providers are EXTERNAL.
 
-## SD-003: Authorization precedes LLM context
-- Status: implemented in `backend/hnydaqd/policy/service.py` and called from
-  `backend/onyx/server/query_and_chat/chat_backend.py`.
-- Reason: prompt instructions alone are not a security boundary.
-- Consequence: a malicious prompt cannot extract chunks the user's role
-  cannot see, because those chunks never reach the model.
+## SD-004: One gate decision per tool invocation
+The gate runs after multi-query fusion in `SearchTool.search()`, not in the
+lowest retrieval function, to avoid duplicate decisions and audit noise, while
+still sitting before any LLM processing. `open_url` and the chunk API have their
+own hooks because they retrieve indexed content directly.
 
-## SD-004: Cumulative disclosure is stateful
-- Status: implemented in `backend/hnydaqd/disclosure/ledger.py`.
-- Reason: three harmless queries can compose a secret.
-- Consequence: the ledger keeps a per-user, time-windowed history.
+## SD-005: Roles never come from email substrings or chat content
+Admin status comes from Onyx permissions. SCIENTIST/AUDITOR require exact,
+verified emails in operator allow-lists. Default is INVESTOR.
 
-## SD-005: Provider routing is classification-driven
-- Status: implemented in `backend/hnydaqd/providers/router.py`.
-- Reason: RAW_SECRET must never leave the private boundary.
-- Consequence: EXTERNAL providers can only receive INTERNAL and below.
+## SD-006: Verbatim DLP uses fingerprints, not plaintext
+RAW_SECRET content released to a model is remembered as salted shingle hashes
+with a TTL. Answers may use it but may not repeat 6+ consecutive words. This is
+a tripwire, not complete DLP.
 
-## SD-006: Audit chain is hash-linked
-- Status: implemented in `backend/hnydaqd/audit/sink.py`.
-- Reason: ordinary logs can be edited by a privileged attacker.
-- Consequence: deleting or modifying any past record breaks
-  `verify_integrity()` and is surfaced in `/hnydaqd/status`.
+## SD-007: Cumulative disclosure budgets distinct material
+Re-reading counted material is free; enumerating new sensitive documents or
+chunks is budgeted per user and window. Over budget means dropped, not 500.
 
-## SD-007: DLP is defense-in-depth, not the only layer
-- Status: implemented in `backend/hnydaqd/dlp/output.py`.
-- Reason: regex DLP alone is insufficient.
-- Consequence: DLP runs *after* authorization; it catches leaks that slip
-  past both the context gate and the model itself.
+## SD-008: Tools are an egress channel
+If a model may hold more than INTERNAL, external tools are removed from the
+turn (blunt by design) unless the operator accepts the risk.
+
+## SD-009: Fail closed, with an explicit rollout valve
+`HNYDAQD_RETRIEVAL_GATE=audit` logs without blocking; `off` must be set
+explicitly. Invalid configuration values never disable a control.
+
+## SD-010: Documentation states evidence level
+Controls are labeled WIRED, LIBRARY ONLY, or OPEN. Passing unit tests is not
+presented as proof of security.
