@@ -27,6 +27,7 @@ from typing import Any, Generic, TypeVar
 from hnydaqd.audit.events import AuditEventType
 from hnydaqd.audit.sink import default_audit_sink
 from hnydaqd.config import CLASSIFICATION_RANK, ClassificationLevel
+from hnydaqd.disclosure.window import default_windowed_ledger, ledger_limits
 from hnydaqd.dlp.fingerprint import no_verbatim_level, register_protected_text
 from hnydaqd.identity.roles import ROLE_MAX_CLEARANCE, UserRole
 from hnydaqd.policy.metadata import (
@@ -112,6 +113,7 @@ class GateDecision(Generic[T]):
     ceiling: ClassificationLevel
     mode: str
     blocked_by_level: dict[str, int] = field(default_factory=dict)
+    ledger_blocked_count: int = 0
 
     @property
     def enforced(self) -> bool:
@@ -185,9 +187,15 @@ def gate_retrieved_chunks(
             ceiling.value,
         )
 
+    # Cumulative disclosure: budget distinct sensitive material per user/window.
+    released = allowed if mode == MODE_ENFORCE else list(chunks)
+    admitted, ledger_blocked = _apply_disclosure_ledger(
+        released, user_id=user_id, mode=mode, purpose=purpose
+    )
+
     # Output DLP: remember what was released to the model at/above the
     # no-verbatim level so the answer stream cannot echo it word for word.
-    _register_for_output_dlp(allowed if mode == MODE_ENFORCE else list(chunks))
+    _register_for_output_dlp(admitted)
 
     if mode == MODE_AUDIT:
         return GateDecision(
@@ -196,15 +204,69 @@ def gate_retrieved_chunks(
             ceiling=ceiling,
             mode=mode,
             blocked_by_level=blocked_by_level,
+            ledger_blocked_count=ledger_blocked,
         )
 
     return GateDecision(
-        allowed=allowed,
+        allowed=admitted,
         blocked_count=blocked_count,
         ceiling=ceiling,
         mode=mode,
         blocked_by_level=blocked_by_level,
+        ledger_blocked_count=ledger_blocked,
     )
+
+
+def _apply_disclosure_ledger(
+    released: Sequence[T], *, user_id: str, mode: str, purpose: str
+) -> tuple[list[T], int]:
+    """Drop chunks beyond the user's sensitive-disclosure budget (enforce mode)."""
+    limits = ledger_limits()
+    if not limits.enabled or not released:
+        return list(released), 0
+
+    threshold = CLASSIFICATION_RANK[limits.level]
+    items: list[tuple[str, str]] = []
+    positions: list[int] = []
+    for index, chunk in enumerate(released):
+        if CLASSIFICATION_RANK[_chunk_level(chunk)] < threshold:
+            continue
+        doc_id = str(getattr(chunk, "document_id", "unknown"))
+        items.append((doc_id, f"{doc_id}:{getattr(chunk, 'chunk_id', None)}"))
+        positions.append(index)
+    if not items:
+        return list(released), 0
+
+    verdicts = default_windowed_ledger.admit(user_id, items, limits)
+    dropped = {positions[i] for i, ok in enumerate(verdicts) if not ok}
+    if not dropped:
+        return list(released), 0
+
+    docs_used, chunks_used = default_windowed_ledger.usage(user_id)
+    default_audit_sink.record(
+        event_type=AuditEventType.DISCLOSURE_DETECTED,
+        actor_id=user_id,
+        details={
+            "purpose": purpose,
+            "mode": mode,
+            "enforced": mode == MODE_ENFORCE,
+            "dropped_chunks": len(dropped),
+            "window_seconds": limits.window_seconds,
+            "max_docs": limits.max_docs,
+            "max_chunks": limits.max_chunks,
+            "docs_in_window": docs_used,
+            "chunks_in_window": chunks_used,
+            "ledger_level": limits.level.value,
+        },
+    )
+    logger.warning(
+        "HNYDAQD disclosure ledger (%s): %d chunk(s) over budget for one user",
+        mode,
+        len(dropped),
+    )
+    if mode == MODE_ENFORCE:
+        return [c for i, c in enumerate(released) if i not in dropped], len(dropped)
+    return list(released), len(dropped)
 
 
 def _register_for_output_dlp(released: Sequence[Any]) -> None:
