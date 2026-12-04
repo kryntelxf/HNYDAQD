@@ -1,11 +1,37 @@
 # HNYDAQD Deployment Guide
 
-This document describes how to deploy the HNYDAQD security layer on top of the
-Onyx FOSS foundation.
+Prototype guidance. Read KNOWN_LIMITATIONS.md first.
 
-## Prerequisites
+## Run
 
-- Docker 24+ and Docker Compose v2.
-- A 64-character hex encryption key. Generate once:
-  ```bash
-  openssl rand -hex 32
+```bash
+cp deployment/hnydaqd/.env.template deployment/hnydaqd/.env.hnydaqd
+# edit .env.hnydaqd, then export its values or load them into your shell/.env
+docker compose -f deployment/docker_compose/docker-compose.yml \
+               -f deployment/hnydaqd/docker-compose.hnydaqd.yml up -d
+```
+
+The overlay passes the same HNYDAQD settings to `api_server` AND `background`.
+Both must have them: retrieval, chat, tools, and output DLP run in the API
+server; indexing, embedding, and connector sanitization run in the background
+workers. Other services (for example `mcp_server`, `webhook_server`) are not
+covered by the overlay and have not been audited.
+
+## Recommended rollout
+
+1. Start with `HNYDAQD_RETRIEVAL_GATE=audit` and read the logs/audit events to
+   see what would be blocked.
+2. Declare your trusted providers: `HNYDAQD_PRIVATE_LLM_PROVIDERS`,
+   `HNYDAQD_ENTERPRISE_SAFE_LLM_PROVIDERS`, and the embedding equivalents.
+   Set `HNYDAQD_EMBEDDING_MODEL_SERVER_PRIVATE=true` only if that is true.
+3. Set role allow-lists (`HNYDAQD_OWNER_EMAILS`, `HNYDAQD_SCIENTIST_EMAILS`).
+4. Ingest protected documents through the HNYDAQD path so they carry trusted
+   metadata. Anything without it is treated as RAW_SECRET.
+5. Switch to `enforce` (leave the variable empty).
+
+## Do not
+
+- Put real confidential data in the public repository.
+- Treat green unit tests as proof that the integration works; run your own
+  end-to-end checks with synthetic data first.
+- Share the process-local audit trail as evidence of immutability.
