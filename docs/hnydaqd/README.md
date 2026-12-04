@@ -1,26 +1,31 @@
 # HNYDAQD Documentation
 
-HNYDAQD is a confidential AI knowledge platform built on top of Onyx FOSS.
+HNYDAQD adds a classification, authorization, and disclosure-control layer on
+top of Onyx FOSS. **It is a security prototype, not a production-ready or
+independently audited product.**
 
 ## Documents
 
-- [THREAT_MODEL.md](./THREAT_MODEL.md) — threat-by-threat mitigation status.
-- [SECURITY_DECISIONS.md](./SECURITY_DECISIONS.md) — why we built it this way.
-- [LICENSE_INVENTORY.md](./LICENSE_INVENTORY.md) — what is ours vs Onyx's.
-- [KNOWN_LIMITATIONS.md](./KNOWN_LIMITATIONS.md) — what is not done yet.
-- [DEPLOYMENT.md](./DEPLOYMENT.md) — how to run it in production.
+- [THREAT_MODEL.md](./THREAT_MODEL.md): enforcement matrix and threat status.
+- [KNOWN_LIMITATIONS.md](./KNOWN_LIMITATIONS.md): what is NOT done or NOT proven.
+- [SECURITY_DECISIONS.md](./SECURITY_DECISIONS.md): why it is built this way.
+- [DEPLOYMENT.md](./DEPLOYMENT.md): configuration and rollout.
+- [LICENSE_INVENTORY.md](./LICENSE_INVENTORY.md): what is ours vs Onyx's.
 
-## Quick Links
+## Evidence levels used in these documents
+
+- **WIRED**: called from the live Onyx code path AND unit-tested in isolation.
+  Not yet exercised against a running Onyx instance.
+- **LIBRARY ONLY**: code and unit tests exist, but nothing in Onyx calls it.
+- **OPEN**: not implemented.
+
+"Tests pass" never means "secure". CI currently runs only the isolated unit
+tests in `backend/hnydaqd/tests/` (without Onyx installed), so the Onyx
+integration points are not executed by CI.
+
+## Where things are
 
 - Source: `backend/hnydaqd/`
+- Onyx integration points: see the matrix in THREAT_MODEL.md
 - Deployment overlay: `deployment/hnydaqd/`
-- CI: `.github/workflows/main-hnydaqd.yml`, `.github/workflows/hnydaqd-sbom.yml`
-- Test suite: `backend/hnydaqd/tests/` (44+ tests)
-
-## Status
-
-- Security layer (P0): complete.
-- Onyx integration (P1-001): complete.
-- Security dashboard (P1-002): complete.
-- Production hardening (P1-003): complete.
-- Acquisition evidence (P2): this directory.
+- CI: `.github/workflows/final-hnydaqd.yml`, `hnydaqd-sbom.yml`, `hnydaqd-demo.yml`
