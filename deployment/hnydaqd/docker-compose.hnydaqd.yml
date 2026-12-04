@@ -2,22 +2,44 @@
 # Use this file together with the base Onyx docker-compose.yml:
 #   docker compose -f deployment/docker_compose/docker-compose.yml \
 #                  -f deployment/hnydaqd/docker-compose.hnydaqd.yml up -d
+#
+# IMPORTANT: HNYDAQD controls run in BOTH the API server (retrieval, chat,
+# tools, output DLP) and the background workers (indexing, embedding,
+# connector metadata sanitization). Both services must receive the same
+# settings, which is why the anchor below is applied to both.
+#
+# Empty values are safe: every setting falls back to its fail-closed default.
+
+x-hnydaqd-env: &hnydaqd-env
+  # enforce (default) | audit (log only) | off (explicit opt-out)
+  HNYDAQD_RETRIEVAL_GATE: ${HNYDAQD_RETRIEVAL_GATE:-}
+  # Comma-separated Onyx provider names. Unlisted providers are EXTERNAL.
+  HNYDAQD_PRIVATE_LLM_PROVIDERS: ${HNYDAQD_PRIVATE_LLM_PROVIDERS:-}
+  HNYDAQD_ENTERPRISE_SAFE_LLM_PROVIDERS: ${HNYDAQD_ENTERPRISE_SAFE_LLM_PROVIDERS:-}
+  HNYDAQD_PRIVATE_EMBEDDING_PROVIDERS: ${HNYDAQD_PRIVATE_EMBEDDING_PROVIDERS:-}
+  HNYDAQD_ENTERPRISE_SAFE_EMBEDDING_PROVIDERS: ${HNYDAQD_ENTERPRISE_SAFE_EMBEDDING_PROVIDERS:-}
+  # "true" only if the embedding model server runs inside your private boundary.
+  HNYDAQD_EMBEDDING_MODEL_SERVER_PRIVATE: ${HNYDAQD_EMBEDDING_MODEL_SERVER_PRIVATE:-}
+  # Role allow-lists (exact, verified emails; comma-separated).
+  HNYDAQD_OWNER_EMAILS: ${HNYDAQD_OWNER_EMAILS:-}
+  HNYDAQD_SCIENTIST_EMAILS: ${HNYDAQD_SCIENTIST_EMAILS:-}
+  HNYDAQD_AUDITOR_EMAILS: ${HNYDAQD_AUDITOR_EMAILS:-}
+  # Classification applied to ALL user-uploaded/project files (default CONFIDENTIAL).
+  HNYDAQD_USER_FILE_CLASSIFICATION: ${HNYDAQD_USER_FILE_CLASSIFICATION:-}
+  # "true" re-enables external tools (MCP, custom, web search) on private models.
+  HNYDAQD_ALLOW_EXTERNAL_TOOLS_ON_PRIVATE_LLM: ${HNYDAQD_ALLOW_EXTERNAL_TOOLS_ON_PRIVATE_LLM:-}
+  # Output DLP and cumulative-disclosure ledger tuning.
+  HNYDAQD_NO_VERBATIM_LEVEL: ${HNYDAQD_NO_VERBATIM_LEVEL:-}
+  HNYDAQD_DLP_TTL_SECONDS: ${HNYDAQD_DLP_TTL_SECONDS:-}
+  HNYDAQD_LEDGER_WINDOW_SECONDS: ${HNYDAQD_LEDGER_WINDOW_SECONDS:-}
+  HNYDAQD_LEDGER_MAX_DOCS: ${HNYDAQD_LEDGER_MAX_DOCS:-}
+  HNYDAQD_LEDGER_MAX_CHUNKS: ${HNYDAQD_LEDGER_MAX_CHUNKS:-}
+  HNYDAQD_LEDGER_LEVEL: ${HNYDAQD_LEDGER_LEVEL:-}
 
 services:
   api_server:
     environment:
-      # HNYDAQD requires a real encryption key, never a default.
-      # Generate once with: openssl rand -hex 32
-      - HNYDAQD_MASTER_KEY=${HNYDAQD_MASTER_KEY:?HNYDAQD_MASTER_KEY must be set to a 64-char hex string}
-      # Force external providers to be disabled by default unless explicitly allowed.
-      - HNYDAQD_ALLOW_EXTERNAL_PROVIDERS=${HNYDAQD_ALLOW_EXTERNAL_PROVIDERS:-false}
-      # Enable audit sink and fail-closed mode.
-      - HNYDAQD_AUDIT_ENABLED=true
-      - HNYDAQD_STRICT_DLP=${HNYDAQD_STRICT_DLP:-false}
-    volumes:
-      # Persist audit chain to the host, outside the container filesystem.
-      - hnydaqd_audit_data:/var/lib/hnydaqd/audit
-
-volumes:
-  hnydaqd_audit_data:
-    driver: local
+      <<: *hnydaqd-env
+  background:
+    environment:
+      <<: *hnydaqd-env
