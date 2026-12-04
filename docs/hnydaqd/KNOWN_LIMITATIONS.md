@@ -1,35 +1,60 @@
 # HNYDAQD Known Limitations
 
-This file lists what HNYDAQD does **not** yet do. It is intended for
-acquirers and auditors who need an honest picture.
+For acquirers and auditors. This lists what is not done and what is not proven.
 
-## Not Implemented Yet
+## Not proven
 
-- **MFA / SSO**: HNYDAQD inherits Onyx's authentication. There is no
-  application-level MFA in the HNYDAQD layer.
-- **Export-specific gating**: HNYDAQD records export events in the audit
-  chain, but does not yet block exports above a threshold.
-- **KMS / HSM integration**: the master key is currently provided via
-  environment variable. Production deployments must move it to a KMS
-  (AWS KMS, HashiCorp Vault, etc.).
-- **Immutable storage**: the audit chain is stored in memory by default
-  (`audit/sink.py::_records`). Production deployments must persist it to
-  append-only storage (S3 Object Lock, WORM volume, or equivalent).
-- **Malware scanning on ingestion**: `ingestion/validation.py` validates
-  extension and size, but does not scan content. Integrate ClamAV or an
-  equivalent for production.
-- **Multi-tenant isolation**: HNYDAQD does not add per-tenant key separation
-  on top of Onyx's tenant model.
+- **No runtime proof against Onyx.** CI installs only a few Python packages and
+  runs `backend/hnydaqd/tests/`. Onyx is not installed, so the Onyx integration
+  points (SearchTool, OpenURLTool, tool constructor, renderer, connector runner,
+  embedder, chat turn preparation, chunk-info API) are not executed by CI. They
+  have only been compile-checked.
+- **Index metadata roundtrip** (`hnydaqd.*` keys surviving storage and retrieval)
+  is unit-simulated, not tested against OpenSearch or Vespa. Failure mode is
+  fail-closed (content blocked), not a leak.
+- **Onyx permission call** used to detect admins has not been run in a live
+  instance. If it fails, users are demoted to INVESTOR, never promoted.
+- Defaults of the disclosure ledger (50 documents, 500 chunks per hour) are
+  guesses, not calibrated.
 
-## Residual Risks
+## Not implemented
 
-See `THREAT_MODEL.md` § Residual Risks for threats that remain even after
-HNYDAQD is deployed.
+- **Encryption is not applied.** `encryption/envelope.py` is a tested library;
+  nothing in Onyx calls it and `HNYDAQD_MASTER_KEY` is not read.
+- **Audit persistence and immutability.** The audit chain is in memory and is
+  lost on restart. Hash-chaining gives tamper evidence only within a process.
+- **Shared state across workers.** Ledger and DLP registry are process-local.
+- **Security status API/dashboard** are not mounted in Onyx.
+- **MFA/SSO** beyond what Onyx provides; KMS/HSM; malware scanning on ingestion;
+  per-tenant key separation; export gating; step-up authorization; anomaly
+  detection.
+- **Per-tool egress allow-lists.** The egress guard is a single global switch.
+- **Paraphrase-resistant DLP.** Output DLP catches verbatim runs of 6+ words only.
 
-## What This Means for Acquisition
+## Not audited
 
-A buyer should expect:
-- A working security layer on top of Onyx FOSS.
-- 44+ automated tests, all green.
-- Explicit gaps in MFA, KMS, and immutable storage that they can fund as
-  post-acquisition work.
+- Python/bash/code-interpreter sandbox network access.
+- Handling of tool and MCP results as untrusted input (prompt injection).
+- Output surfaces other than the main chat renderer (coding-agent final output,
+  tool outputs, Slack bot, non-streaming APIs).
+- Queued or resumed turns: whether they rebuild tools through the guarded path.
+- Knowledge-graph tool internals.
+- Indexing paths that bypass `ConnectorRunner`.
+
+## Behavior operators must know
+
+- Default is fail-closed. Documents without trusted HNYDAQD metadata are
+  RAW_SECRET, so an unmanaged Onyx corpus is hidden from the model by default.
+- User/project files default to CONFIDENTIAL, so turns with files are rejected on
+  external providers until the operator changes the classification or provider.
+- On private or enterprise-safe models, external tools are removed unless the
+  operator acknowledges the risk.
+- Use `HNYDAQD_RETRIEVAL_GATE=audit` to observe impact before enforcing.
+
+## What this means for acquisition
+
+A buyer receives a working, unit-tested security design with real integration
+points in Onyx, and a documented list of unproven areas. It should not be
+described as production-ready or audited. Recommended pre-transfer work:
+an Onyx integration test job, persistent audit storage, shared ledger/DLP state,
+encryption wiring with a KMS, and an independent security review.
