@@ -35,6 +35,10 @@ x-hnydaqd-env: &hnydaqd-env
   HNYDAQD_LEDGER_MAX_DOCS: ${HNYDAQD_LEDGER_MAX_DOCS:-}
   HNYDAQD_LEDGER_MAX_CHUNKS: ${HNYDAQD_LEDGER_MAX_CHUNKS:-}
   HNYDAQD_LEDGER_LEVEL: ${HNYDAQD_LEDGER_LEVEL:-}
+  # Append-only hash-chained audit file. /var/log/onyx is already a writable
+  # volume in each service. api_server and background use different volumes,
+  # so there are two chains (one per service); verify both.
+  HNYDAQD_AUDIT_FILE: ${HNYDAQD_AUDIT_FILE:-/var/log/onyx/hnydaqd-audit.jsonl}
 
 services:
   api_server:
