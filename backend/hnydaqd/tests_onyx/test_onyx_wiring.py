@@ -41,6 +41,7 @@ class FakeChunk:
     document_id: str
     content: str = "x"
     metadata: dict = field(default_factory=dict)
+    chunk_id: int = 0  # Added to support open_url test indexing
 
 
 def _meta(level: str) -> dict:
@@ -115,22 +116,105 @@ def test_search_tool_gate_caps_by_external_provider() -> None:
     assert [c.document_id for c in out] == ["int"]
 
 
+def _admin_user():
+    from onyx.db.enums import Permission
+    from onyx.db.models import User
+
+    return User(
+        email="admin@example.com",
+        hashed_password="x",
+        is_active=True,
+        is_verified=True,
+        effective_permissions=[Permission.FULL_ADMIN_PANEL_ACCESS.value],
+    )
+
+
 def test_search_tool_gate_counts_decision_model_as_external(monkeypatch) -> None:
     from onyx.tools.tool_implementations.search.search_tool import SearchTool
 
     monkeypatch.setenv("HNYDAQD_PRIVATE_LLM_PROVIDERS", "ollama")
     base = dict(
         retrieval_only=False,
-        user=SimpleNamespace(id="u1", email="a@b.c", is_verified=True),
+        user=_admin_user(),  # OWNER: role clearance is not the limiting factor
         llm=SimpleNamespace(config=SimpleNamespace(model_provider="ollama")),
         _selection_llm_factory=None,
     )
-    # Unlisted decision endpoint caps the ceiling at INTERNAL even on a private LLM.
-    with_decision = SimpleNamespace(**base, _resolve_decision_client=lambda: object())
     without = SimpleNamespace(**base, _resolve_decision_client=lambda: None)
-    chunks = [FakeChunk("int", metadata=_meta("INTERNAL"))]
-    assert len(SearchTool._apply_hnydaqd_gate(with_decision, chunks)) == 1
-    assert len(SearchTool._apply_hnydaqd_gate(without, chunks)) == 1
+    with_decision = SimpleNamespace(**base, _resolve_decision_client=lambda: object())
+    chunks = [
+        FakeChunk("int", metadata=_meta("INTERNAL")),
+        FakeChunk("raw", metadata=_meta("RAW_SECRET")),
+    ]
+    # Private model alone may receive RAW_SECRET for an OWNER...
+    out_without = SearchTool._apply_hnydaqd_gate(without, chunks)
+    assert {c.document_id for c in out_without} == {"int", "raw"}
+    # ...but an undeclared hosted decision model caps the ceiling at INTERNAL.
+    out_with = SearchTool._apply_hnydaqd_gate(with_decision, chunks)
+    assert {c.document_id for c in out_with} == {"int"}
+
+
+def _open_url_result(monkeypatch, *, user, llm_provider):
+    from onyx.tools.tool_implementations.open_url import open_url_tool as mod
+
+    chunks = [
+        FakeChunk("raw-doc", metadata=_meta("RAW_SECRET")),
+        FakeChunk("int-doc", metadata=_meta("INTERNAL")),
+    ]
+    for index, chunk in enumerate(chunks):
+        chunk.chunk_id = index
+
+    # Isolate the gate: bypass Onyx ACL and section building (not under test).
+    monkeypatch.setattr(mod, "censor_chunks_for_user", lambda found, _user: found)
+    monkeypatch.setattr(
+        mod,
+        "inference_section_from_chunks",
+        lambda center_chunk, chunks: SimpleNamespace(doc=center_chunk.document_id),
+    )
+    monkeypatch.setattr(
+        mod,
+        "IndexedRetrievalResult",
+        lambda sections, missing_document_ids: SimpleNamespace(
+            sections=sections, missing=missing_document_ids
+        ),
+    )
+    fake = SimpleNamespace(
+        _user=user,
+        _llm_provider=llm_provider,
+        _document_index=SimpleNamespace(id_based_retrieval=lambda **_: chunks),
+    )
+    requests = [
+        mod.IndexedDocumentRequest(document_id="raw-doc"),
+        mod.IndexedDocumentRequest(document_id="int-doc"),
+    ]
+    result = mod.OpenURLTool._retrieve_indexed_documents_with_filters(
+        fake, requests, filters=object()
+    )
+    return {s.doc for s in result.sections}, set(result.missing)
+
+
+def test_open_url_blocks_raw_secret_on_external_or_unknown_provider(monkeypatch) -> None:
+    found, missing = _open_url_result(
+        monkeypatch, user=_admin_user(), llm_provider=None
+    )
+    assert found == {"int-doc"}
+    assert missing == {"raw-doc"}
+
+
+def test_open_url_allows_owner_on_private_provider(monkeypatch) -> None:
+    monkeypatch.setenv("HNYDAQD_PRIVATE_LLM_PROVIDERS", "ollama")
+    found, missing = _open_url_result(
+        monkeypatch, user=_admin_user(), llm_provider="ollama"
+    )
+    assert found == {"raw-doc", "int-doc"}
+    assert missing == set()
+
+
+def test_open_url_blocks_raw_secret_for_non_admin_even_on_private(monkeypatch) -> None:
+    monkeypatch.setenv("HNYDAQD_PRIVATE_LLM_PROVIDERS", "ollama")
+    plain = SimpleNamespace(id="u2", email="plain@example.com", is_verified=True)
+    found, missing = _open_url_result(monkeypatch, user=plain, llm_provider="ollama")
+    assert found == {"int-doc"}
+    assert missing == {"raw-doc"}
 
 
 def test_connector_runner_strips_untrusted_reserved_metadata() -> None:
