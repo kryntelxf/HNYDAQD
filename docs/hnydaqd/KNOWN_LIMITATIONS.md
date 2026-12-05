@@ -21,8 +21,12 @@ For acquirers and auditors. This lists what is not done and what is not proven.
 
 - **Encryption is not applied.** `encryption/envelope.py` is a tested library;
   nothing in Onyx calls it and `HNYDAQD_MASTER_KEY` is not read.
-- **Audit persistence and immutability.** The audit chain is in memory and is
-  lost on restart. Hash-chaining gives tamper evidence only within a process.
+- **Audit immutability.** Audit can be persisted to an append-only hash-chained
+  file (`HNYDAQD_AUDIT_FILE`), but that is tamper-EVIDENT, not tamper-proof:
+  tail truncation or a consistent rewrite by someone with write access is not
+  detected. External anchoring (WORM storage, publishing the latest hash
+  elsewhere), file rotation, and a single chain across services are not done.
+  If the variable is empty, audit is memory-only and lost on restart.
 - **Shared state across workers.** Ledger and DLP registry are process-local.
 - **Security status API/dashboard** are not mounted in Onyx.
 - **MFA/SSO** beyond what Onyx provides; KMS/HSM; malware scanning on ingestion;
