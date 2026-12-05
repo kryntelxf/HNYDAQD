@@ -29,9 +29,22 @@ covered by the overlay and have not been audited.
    metadata. Anything without it is treated as RAW_SECRET.
 5. Switch to `enforce` (leave the variable empty).
 
+## Audit trail
+
+With the overlay, audit records go to `/var/log/onyx/hnydaqd-audit.jsonl` in
+each of `api_server` and `background` (two volumes, so two chains). Verify with:
+
+```bash
+docker compose exec api_server python -m hnydaqd.audit.verify /var/log/onyx/hnydaqd-audit.jsonl
+docker compose exec background python -m hnydaqd.audit.verify /var/log/onyx/hnydaqd-audit.jsonl
+```
+
+Exit code 0 means the chain is intact. Export and anchor the latest hash
+somewhere you control; the chain alone cannot reveal tail truncation.
+
 ## Do not
 
 - Put real confidential data in the public repository.
 - Treat green unit tests as proof that the integration works; run your own
   end-to-end checks with synthetic data first.
-- Share the process-local audit trail as evidence of immutability.
+- Present the audit file as immutable evidence; it is tamper-evident only.
