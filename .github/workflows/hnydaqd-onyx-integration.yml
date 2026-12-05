@@ -42,10 +42,10 @@ jobs:
             -r backend/requirements/ee.txt
 
       - name: Isolated HNYDAQD tests (with Onyx installed)
-        run: python -m pytest -c /dev/null -v backend/hnydaqd/tests
+        run: python -m pytest -c backend/hnydaqd/pytest.ini --rootdir=backend/hnydaqd -v backend/hnydaqd/tests
 
       - name: HNYDAQD hooks inside real Onyx code
-        run: python -m pytest -c /dev/null -v backend/hnydaqd/tests_onyx
+        run: python -m pytest -c backend/hnydaqd/pytest.ini --rootdir=backend/hnydaqd -v backend/hnydaqd/tests_onyx
 
       - name: Upstream renderer regression (patched file)
         run: python -m pytest -v backend/tests/unit/onyx/chat/test_semantic_renderer.py
