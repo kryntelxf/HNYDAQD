@@ -42,6 +42,13 @@ turn (blunt by design) unless the operator accepts the risk.
 `HNYDAQD_RETRIEVAL_GATE=audit` logs without blocking; `off` must be set
 explicitly. Invalid configuration values never disable a control.
 
+## SD-011: Audit is an append-only file, chained from the file itself
+Each append takes an exclusive file lock and continues the chain from the last
+line of the file, so API workers and background workers share one consistent
+chain. A damaged tail stops appends (counted as a persist failure) instead of
+silently starting a new chain. A write failure never blocks the user request.
+Chosen over a database table to avoid Onyx schema migrations in a prototype.
+
 ## SD-010: Documentation states evidence level
 Controls are labeled WIRED, LIBRARY ONLY, or OPEN. Passing unit tests is not
 presented as proof of security.
