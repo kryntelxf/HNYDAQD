@@ -1,0 +1,62 @@
+name: HNYDAQD Onyx Integration
+
+# Executes the HNYDAQD hooks inside real Onyx code. The lightweight workflow
+# (final-hnydaqd.yml) does NOT install Onyx, so it cannot prove the integration.
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hnydaqd-onyx-integration-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  onyx-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PYTHONPATH: ./backend
+      DISABLE_TELEMETRY: "true"
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install Onyx backend dependencies
+        run: |
+          python -m pip install --upgrade pip uv
+          uv pip install --system \
+            -r backend/requirements/default.txt \
+            -r backend/requirements/dev.txt \
+            -r backend/requirements/ee.txt
+
+      - name: Isolated HNYDAQD tests (with Onyx installed)
+        run: python -m pytest -c /dev/null -v backend/hnydaqd/tests
+
+      - name: HNYDAQD hooks inside real Onyx code
+        run: python -m pytest -c /dev/null -v backend/hnydaqd/tests_onyx
+
+      - name: Upstream renderer regression (patched file)
+        run: python -m pytest -v backend/tests/unit/onyx/chat/test_semantic_renderer.py
+
+      # Informational until proven stable: broader upstream suites that touch
+      # patched modules. Flip continue-on-error to false once green.
+      - name: Upstream unit suites touching patched modules (informational)
+        continue-on-error: true
+        run: |
+          python -m pytest -q \
+            backend/tests/unit/onyx/chat \
+            backend/tests/unit/onyx/tools \
+            backend/tests/unit/onyx/deep_research \
+            backend/tests/unit/onyx/indexing
