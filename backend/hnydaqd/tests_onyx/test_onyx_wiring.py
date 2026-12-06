@@ -21,6 +21,7 @@ from hnydaqd.policy.metadata import (
 PATCHED_MODULES = [
     "onyx.tools.tool_implementations.search.search_tool",
     "onyx.tools.tool_implementations.open_url.open_url_tool",
+    "onyx.tools.tool_implementations.python.python_tool",
     "onyx.tools.tool_constructor",
     "onyx.chat.renderer",
     "onyx.chat.process_message",
