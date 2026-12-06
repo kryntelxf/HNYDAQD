@@ -289,3 +289,59 @@ def test_renderer_redacts_protected_text_in_stream_and_saved_answer() -> None:
         assert "[REDACTED]" in output
         assert output.startswith("Here it is:")
         assert output.rstrip().endswith("all.")
+
+
+def _real_document(metadata: dict):
+    from onyx.configs.constants import DocumentSource
+    from onyx.connectors.models import Document, TextSection
+
+    return Document(
+        id="doc-1",
+        sections=[TextSection(text="synthetic body")],
+        source=DocumentSource.FILE,
+        semantic_identifier="synthetic",
+        metadata=metadata,
+    )
+
+
+def _through_real_index_encoding(metadata: dict) -> dict:
+    """Real Onyx encode (Document -> metadata_list) and decode (-> chunk.metadata)."""
+    from onyx.connectors.models import convert_metadata_list_of_strings_to_dict
+    from onyx.utils.text_processing import remove_invalid_unicode_chars
+
+    stored = _real_document(metadata).get_metadata_str_attributes() or []
+    stored = [remove_invalid_unicode_chars(item) for item in stored]
+    return convert_metadata_list_of_strings_to_dict(stored)
+
+
+@pytest.mark.parametrize("level", ["PUBLIC", "INTERNAL", "CONFIDENTIAL", "RAW_SECRET"])
+def test_classification_survives_real_onyx_metadata_encoding(level: str) -> None:
+    from hnydaqd.config import ClassificationLevel
+    from hnydaqd.policy.retrieval import classification_from_metadata
+
+    restored = _through_real_index_encoding(
+        {MANAGED: "true", CLS: level, "hnydaqd.content_hash": "abc", "author": "a"}
+    )
+    assert classification_from_metadata(restored) == ClassificationLevel(level)
+
+
+def test_multi_valued_classification_stays_strictest_after_real_encoding() -> None:
+    from hnydaqd.config import ClassificationLevel
+    from hnydaqd.policy.retrieval import classification_from_metadata
+
+    restored = _through_real_index_encoding(
+        {MANAGED: ["true"], CLS: ["PUBLIC", "CONFIDENTIAL"]}
+    )
+    assert classification_from_metadata(restored) == ClassificationLevel.CONFIDENTIAL
+
+
+def test_stripped_spoof_is_raw_secret_after_real_encoding() -> None:
+    from hnydaqd.config import ClassificationLevel
+    from hnydaqd.policy.metadata import strip_reserved_metadata
+    from hnydaqd.policy.retrieval import classification_from_metadata
+
+    spoofed = {MANAGED: "true", CLS: "PUBLIC", "author": "attacker"}
+    strip_reserved_metadata(spoofed)
+    restored = _through_real_index_encoding(spoofed)
+    assert classification_from_metadata(restored) == ClassificationLevel.RAW_SECRET
+    assert restored == {"author": "attacker"}
