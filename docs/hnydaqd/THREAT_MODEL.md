@@ -22,7 +22,7 @@ classification happen before content reaches a model, tool, or provider.
 | Connector metadata spoofing (`hnydaqd.*` keys) | WIRED | `ConnectorRunner` strips keys except trusted file connector | Indexing paths not using `ConnectorRunner` unaudited |
 | Output DLP: verbatim tripwire for RAW_SECRET content | WIRED | `MessageRenderer._append` + flush points | No paraphrase/translation/encoding detection; process-local; other output surfaces uncovered |
 | Cumulative disclosure ledger (distinct docs/chunks per window) | WIRED | inside the retrieval gate | Process-local; defaults not calibrated; no step-up authorization |
-| Hash-chained audit trail | WIRED (file persistence, opt-in via `HNYDAQD_AUDIT_FILE`) | `audit/sink.py` default sink; verifier `python -m hnydaqd.audit.verify` | Tamper-evident only: tail truncation or a fully rewritten chain is undetectable without external anchoring; no rotation; one chain per volume; memory-only when the variable is empty |
+| Hash-chained audit trail | WIRED (file persistence, opt-in via `HNYDAQD_AUDIT_FILE`) | `audit/sink.py` default sink; verifier `python -m hnydaqd.audit.verify` | Tamper-evident only. Tail truncation and rewrites ARE detectable if the operator periodically creates anchors (`python -m hnydaqd.audit.anchor`) and stores them off-host; that process is manual and not automated. No rotation; one chain per volume; memory-only when the variable is empty |
 | Envelope encryption (AES-256-GCM) | LIBRARY ONLY | none | Not applied to any stored data; key not read from environment |
 | Security status API and dashboard | LIBRARY ONLY | not mounted in Onyx | Unreachable in a stock deployment |
 | Pattern-based output DLP (`dlp/output.py`) | LIBRARY ONLY | none | Generic patterns, false positives likely |
@@ -46,7 +46,7 @@ classification happen before content reaches a model, tool, or provider.
 | T-012 | Spoofed classification from a source system | PARTIAL | Reserved keys stripped for non-trusted connectors; retrieval requires managed marker. |
 | T-013 | Exfiltration through tool arguments | PARTIAL | See egress row. |
 | T-014 | Verbatim echo of RAW_SECRET in answers | PARTIAL | See output DLP row. |
-| T-015 | Audit tampering or loss | PARTIAL | Persistent hash-chained file detects edits and middle deletions. Does not stop an attacker with file write access from rewriting the chain or truncating the tail. |
+| T-015 | Audit tampering or loss | PARTIAL | Hash chain detects edits and middle deletions. Off-host anchors detect tail truncation and consistent rewrites of anchored history, but only for history anchored before the attack and only if anchors are really kept off the audited host. Nothing automated creates or stores anchors yet. |
 
 ## Residual risks
 
