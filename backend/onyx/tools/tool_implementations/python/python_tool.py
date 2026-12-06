@@ -8,6 +8,8 @@ from pydantic import BaseModel, TypeAdapter
 from sqlalchemy.orm import Session
 from typing_extensions import override
 
+from hnydaqd.dlp.artifacts import redact_generated_file
+from hnydaqd.dlp.fingerprint import StreamingLeakScanner
 from onyx.agents.tools import ToolInvocation, ToolProgress
 from onyx.configs.app_configs import (
     CODE_INTERPRETER_BASE_URL,
@@ -403,6 +405,10 @@ class PythonTool(Tool):
                 stdout_parts: list[str] = []
                 stderr_parts: list[str] = []
                 result_event: StreamResultEvent | None = None
+                # HNYDAQD: sandbox output reaches the user before the chat
+                # renderer, so redact verbatim protected content here too.
+                stdout_scanner = StreamingLeakScanner()
+                stderr_scanner = StreamingLeakScanner()
 
                 for event in client.execute_streaming(
                     code=code,
@@ -410,19 +416,19 @@ class PythonTool(Tool):
                     files=files_to_stage or None,
                 ):
                     if isinstance(event, StreamOutputEvent):
-                        if event.stream == "stdout":
-                            stdout_parts.append(event.data)
+                        is_stdout = event.stream == "stdout"
+                        safe_data = (
+                            stdout_scanner if is_stdout else stderr_scanner
+                        ).feed(event.data)
+                        if is_stdout:
+                            stdout_parts.append(safe_data)
                         else:
-                            stderr_parts.append(event.data)
+                            stderr_parts.append(safe_data)
                         invocation.update(
                             ToolProgress(
                                 details=PythonExecutionDelta(
-                                    stdout=event.data
-                                    if event.stream == "stdout"
-                                    else "",
-                                    stderr=event.data
-                                    if event.stream == "stderr"
-                                    else "",
+                                    stdout=safe_data if is_stdout else "",
+                                    stderr="" if is_stdout else safe_data,
                                 )
                             )
                         )
@@ -436,6 +442,9 @@ class PythonTool(Tool):
                         "Code interpreter stream ended without a result event"
                     )
 
+                # HNYDAQD: release text the scanners held back at end of stream.
+                stdout_parts.append(stdout_scanner.flush())
+                stderr_parts.append(stderr_scanner.flush())
                 full_stdout = "".join(stdout_parts)
                 full_stderr = "".join(stderr_parts)
 
@@ -465,6 +474,11 @@ class PythonTool(Tool):
                         mime_type = (
                             guess_mime_type(filename) or "application/octet-stream"
                         )
+
+                        # HNYDAQD: scan text files; binary formats cannot be scanned.
+                        file_content = redact_generated_file(
+                            file_content, mime_type
+                        ).content
 
                         # Save to Onyx file store
                         onyx_file_id = file_store.save_file(
