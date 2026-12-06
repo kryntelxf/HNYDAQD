@@ -289,7 +289,7 @@ def _construct_tools_impl(
     # HNYDAQD: remove third-party-facing tools when this turn's model may hold
     # sensitive context (prevents exfiltration through tool arguments).
     from hnydaqd.policy.egress import (
-        EXTERNAL_IN_CODE_TOOL_NAMES,
+        external_in_code_tool_names,
         external_tools_blocked,
     )
 
@@ -344,7 +344,7 @@ def _construct_tools_impl(
             # HNYDAQD: built-in tools that call third-party services.
             if (
                 hny_block_external_tools
-                and tool_cls.__name__ in EXTERNAL_IN_CODE_TOOL_NAMES
+                and tool_cls.__name__ in external_in_code_tool_names()
             ):
                 continue
 
