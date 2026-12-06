@@ -54,3 +54,11 @@ def redact_generated_file(content: bytes, mime_type: str) -> ArtifactScan:
     if scanner.redaction_count == 0:
         return ArtifactScan(content=content, redacted=False, scanned=True)
     return ArtifactScan(content=cleaned.encode("utf-8"), redacted=True, scanned=True)
+
+
+def redact_text(text: str) -> str:
+    """One-shot verbatim-leak redaction for a complete (non-streamed) string."""
+    if not text or not default_registry.is_active():
+        return text
+    scanner = StreamingLeakScanner()
+    return scanner.feed(text) + scanner.flush()
