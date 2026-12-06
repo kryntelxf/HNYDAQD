@@ -9,8 +9,11 @@ For acquirers and auditors. This lists what is not done and what is not proven.
   points (SearchTool, OpenURLTool, tool constructor, renderer, connector runner,
   embedder, chat turn preparation, chunk-info API) are not executed by CI. They
   have only been compile-checked.
-- **Index metadata roundtrip** (`hnydaqd.*` keys surviving storage and retrieval)
-  is unit-simulated, not tested against OpenSearch or Vespa. Failure mode is
+- **Index metadata roundtrip** (`hnydaqd.*` keys surviving storage and retrieval).
+  Onyx's own encode/decode functions are exercised in CI (`tests_onyx`), and code
+  reading shows the OpenSearch search excludes only vector fields from `_source`
+  and maps `metadata_list` as a plain keyword array, so metadata should return
+  unchanged. A test against a running OpenSearch is NOT done. Failure mode is
   fail-closed (content blocked), not a leak.
 - **Onyx permission call** used to detect admins has not been run in a live
   instance. If it fails, users are demoted to INVESTOR, never promoted.
