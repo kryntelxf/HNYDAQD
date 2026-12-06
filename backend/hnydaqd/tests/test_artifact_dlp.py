@@ -2,7 +2,7 @@
 
 import pytest
 
-from hnydaqd.dlp.artifacts import is_scannable_text, redact_generated_file
+from hnydaqd.dlp.artifacts import is_scannable_text, redact_generated_file, redact_text
 from hnydaqd.dlp.fingerprint import default_registry, register_protected_text
 from hnydaqd.policy.egress import (
     EXTERNAL_IN_CODE_TOOL_NAMES,
@@ -76,3 +76,22 @@ def test_sandbox_tools_become_external_when_operator_opts_in(monkeypatch) -> Non
     names = external_in_code_tool_names()
     assert SANDBOX_TOOL_NAMES <= names
     assert EXTERNAL_IN_CODE_TOOL_NAMES <= names
+
+
+def test_redact_text_is_passthrough_when_idle() -> None:
+    assert redact_text(SECRET) == SECRET
+    assert redact_text("") == ""
+
+
+def test_redact_text_removes_protected_content() -> None:
+    register_protected_text(SECRET)
+    out = redact_text(f"Agent says: {SECRET}. Done.")
+    assert "zulu" not in out
+    assert "[REDACTED]" in out
+    assert out.startswith("Agent says:")
+
+
+def test_redact_text_keeps_clean_text_intact() -> None:
+    register_protected_text(SECRET)
+    text = "A clean answer with enough ordinary words to pass the window."
+    assert redact_text(text) == text
