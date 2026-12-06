@@ -42,6 +42,26 @@ docker compose exec background python -m hnydaqd.audit.verify /var/log/onyx/hnyd
 Exit code 0 means the chain is intact. Export and anchor the latest hash
 somewhere you control; the chain alone cannot reveal tail truncation.
 
+## Anchoring the audit trail
+
+Create an anchor regularly (for example daily and before any handover) and store
+it OFF the server:
+
+```bash
+docker compose exec api_server python -m hnydaqd.audit.anchor create /var/log/onyx/hnydaqd-audit.jsonl
+```
+
+Copy the printed JSON line somewhere the server cannot edit (private repo,
+email, ticket). Later, bring the audit file and your saved anchors together:
+
+```bash
+python -m hnydaqd.audit.anchor check hnydaqd-audit.jsonl anchors.jsonl
+```
+
+Exit code 0 means every anchored point is still in the file. Exit code 1 means
+the file was truncated or rewritten. `HNYDAQD_AUDIT_ANCHOR_KEY` optionally signs
+anchors with an HMAC; it protects only anchors stored on a semi-trusted medium.
+
 ## Do not
 
 - Put real confidential data in the public repository.
