@@ -29,7 +29,12 @@ For acquirers and auditors. This lists what is not done and what is not proven.
   Activity after the latest anchor is not protected against truncation. WORM
   storage, file rotation, and a single chain across services are not done. If
   the variable is empty, audit is memory-only and lost on restart.
-- **Shared state across workers.** Ledger and DLP registry are process-local.
+- **Shared state across replicas.** Ledger and DLP registry are process-local.
+  The default compose runs one uvicorn process in `api_server`, and chat turns
+  run as threads in that process, so they are consistent there. Running several
+  API replicas or uvicorn workers splits the state: ledger budgets multiply and
+  the DLP registry may miss content retrieved by another replica. Shared storage
+  is not implemented.
 - **Security status API/dashboard** are not mounted in Onyx.
 - **MFA/SSO** beyond what Onyx provides; KMS/HSM; malware scanning on ingestion;
   per-tenant key separation; export gating; step-up authorization; anomaly
