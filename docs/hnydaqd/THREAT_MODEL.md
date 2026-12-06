@@ -35,9 +35,9 @@ classification happen before content reaches a model, tool, or provider.
 | T-001 | Stolen credentials | PARTIAL | Onyx auth; gates still bound what a stolen low-role account can reach. No MFA in HNYDAQD. |
 | T-002 | Compromised Owner | PARTIAL | RAW_SECRET only reaches private models; ledger and verbatim DLP limit bulk extraction. Owner is not exempt from them. |
 | T-003 | Compromised Administrator | PARTIAL | Admin is OWNER unless `HNYDAQD_OWNER_EMAILS` narrows it. Audit chain is not immutable. |
-| T-004 | Malicious insider (bulk reads) | PARTIAL | Windowed ledger is WIRED. Multi-worker deployments multiply the budget. |
+| T-004 | Malicious insider (bulk reads) | PARTIAL | Windowed ledger is WIRED. Budgets multiply if several API replicas or workers run. |
 | T-005 | Malicious document (prompt injection) | OPEN | Input-side injection defenses were not audited. Gates limit blast radius only. |
-| T-006 | Cumulative disclosure | PARTIAL | Windowed ledger is WIRED. Not calibrated, not shared across workers. |
+| T-006 | Cumulative disclosure | PARTIAL | Windowed ledger is WIRED. Not calibrated; not shared across replicas. |
 | T-007 | Compromised or hijacked agent/tool | PARTIAL | Egress guard removes external tools on sensitive models. Tool result handling and sandbox network access unaudited. |
 | T-008 | Provider disclosure | PARTIAL | Provider ceilings enforced at retrieval, files, and embedding. Depends on correct operator provider lists. |
 | T-009 | Export abuse | OPEN | Export events are not gated. |
