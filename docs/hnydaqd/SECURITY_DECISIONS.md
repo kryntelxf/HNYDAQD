@@ -49,6 +49,14 @@ chain. A damaged tail stops appends (counted as a persist failure) instead of
 silently starting a new chain. A write failure never blocks the user request.
 Chosen over a database table to avoid Onyx schema migrations in a prototype.
 
+## SD-012: Anchors are plain statements stored outside the audited host
+An anchor says "N records, last hash H at time T". It needs no infrastructure,
+so a founder can keep anchors in a private repository, an email thread, or a
+ticket. An optional HMAC (HNYDAQD_AUDIT_ANCHOR_KEY) protects an anchor store
+that is only semi-trusted. A key kept on the audited host protects nothing
+against an attacker who controls that host; the value of an anchor comes from
+where it is stored.
+
 ## SD-010: Documentation states evidence level
 Controls are labeled WIRED, LIBRARY ONLY, or OPEN. Passing unit tests is not
 presented as proof of security.
