@@ -57,6 +57,14 @@ that is only semi-trusted. A key kept on the audited host protects nothing
 against an attacker who controls that host; the value of an anchor comes from
 where it is stored.
 
+## SD-013: Contain prompt injection structurally, not by detecting it
+HNYDAQD does not try to recognise malicious instructions. It makes sure a
+manipulated model cannot exceed what authentication and trusted metadata allow:
+no clearance from model output, no reclassification, no tools that were removed
+for the turn, and no verbatim echo of RAW_SECRET through the answer stream or
+sandbox text output. Residual risk (misleading answers, use of tools that remain)
+is accepted and documented.
+
 ## SD-010: Documentation states evidence level
 Controls are labeled WIRED, LIBRARY ONLY, or OPEN. Passing unit tests is not
 presented as proof of security.
