@@ -1,3 +1,5 @@
+from hnydaqd.dlp.artifacts import redact_text
+
 from sqlalchemy.orm import Session
 from typing_extensions import override
 
@@ -138,7 +140,8 @@ class CodingAgentTool(Tool):
         if len(children) != 1:
             raise ValueError("Coding delegation requires one child result")
         completed = result_from_snapshot(children[0])
-        answer = completed.output.text
+        # HNYDAQD: the final answer bypasses the chat renderer's stream scanner.
+        answer = redact_text(completed.output.text)
         if not answer:
             raise ValueError("Coding agent produced no final answer")
         return ToolResult(content=answer, details=CodingAgentCallResult(answer=answer))
