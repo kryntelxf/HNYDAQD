@@ -28,6 +28,9 @@ x-hnydaqd-env: &hnydaqd-env
   HNYDAQD_USER_FILE_CLASSIFICATION: ${HNYDAQD_USER_FILE_CLASSIFICATION:-}
   # "true" re-enables external tools (MCP, custom, web search) on private models.
   HNYDAQD_ALLOW_EXTERNAL_TOOLS_ON_PRIVATE_LLM: ${HNYDAQD_ALLOW_EXTERNAL_TOOLS_ON_PRIVATE_LLM:-}
+  # "true" removes Python/Bash/coding-agent tools on private models (use if you
+  # do not accept Onyx's claim that sandbox sessions have no network access).
+  HNYDAQD_TREAT_SANDBOX_AS_EXTERNAL: ${HNYDAQD_TREAT_SANDBOX_AS_EXTERNAL:-}
   # Output DLP and cumulative-disclosure ledger tuning.
   HNYDAQD_NO_VERBATIM_LEVEL: ${HNYDAQD_NO_VERBATIM_LEVEL:-}
   HNYDAQD_DLP_TTL_SECONDS: ${HNYDAQD_DLP_TTL_SECONDS:-}
