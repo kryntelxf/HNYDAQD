@@ -33,6 +33,20 @@ ALLOW_EXTERNAL_TOOLS_ENV = "HNYDAQD_ALLOW_EXTERNAL_TOOLS_ON_PRIVATE_LLM"
 # OpenAPI tools are identified by the caller (they are not classes).
 EXTERNAL_IN_CODE_TOOL_NAMES = frozenset({"ImageGenerationTool", "WebSearchTool"})
 
+# Sandbox tools. Onyx documents their sessions as network-restricted, but that
+# isolation is enforced in the separate code-interpreter service, which this
+# repository cannot verify. Operators who do not accept that can opt in to
+# treating them as external with HNYDAQD_TREAT_SANDBOX_AS_EXTERNAL=true.
+SANDBOX_TOOL_NAMES = frozenset({"PythonTool", "BashTool", "CodingAgentTool"})
+SANDBOX_AS_EXTERNAL_ENV = "HNYDAQD_TREAT_SANDBOX_AS_EXTERNAL"
+
+
+def external_in_code_tool_names() -> frozenset[str]:
+    """Built-in tools to remove when external tools are blocked."""
+    if os.environ.get(SANDBOX_AS_EXTERNAL_ENV, "").strip().lower() == "true":
+        return EXTERNAL_IN_CODE_TOOL_NAMES | SANDBOX_TOOL_NAMES
+    return EXTERNAL_IN_CODE_TOOL_NAMES
+
 
 def _acknowledged() -> bool:
     return os.environ.get(ALLOW_EXTERNAL_TOOLS_ENV, "").strip().lower() == "true"
