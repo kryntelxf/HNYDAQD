@@ -73,4 +73,4 @@ def test_file_ingestion_uses_operator_default(monkeypatch) -> None:
     monkeypatch.setenv(INGEST_DEFAULT_ENV, "CONFIDENTIAL")
     assert process_upload("note.txt", b"synthetic").classification == (
         ClassificationLevel.CONFIDENTIAL
-  )
+    )
