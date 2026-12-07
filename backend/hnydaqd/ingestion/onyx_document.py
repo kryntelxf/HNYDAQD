@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from hnydaqd.config import ClassificationLevel
+from hnydaqd.ingestion.validation import ingest_default_classification
 from hnydaqd.policy.metadata import (
     HNYDAQD_CLASSIFICATION_METADATA_KEY,
     HNYDAQD_CONTENT_HASH_METADATA_KEY,
@@ -91,13 +92,15 @@ def _canonical_document_payload(document: Document) -> dict[str, Any]:
 def classify_onyx_document(
     *,
     document: Document,
+    cc_pair_id: int | None = None,
 ) -> TrustedOnyxDocumentMetadata:
     """Classify a structured Onyx document through HNYDAQD.
 
     Structured ingestion does not provide a raw uploaded filename/byte stream,
     so it uses the same fail-closed classification rule as HNYDAQD's normal
-    ingestion path: RAW_SECRET unless a future trusted workflow explicitly
-    supplies a lower classification.
+    ingestion path: RAW_SECRET unless the OPERATOR configured a different level
+    (HNYDAQD_INGEST_CLASSIFICATION, or per connector-credential pair with
+    HNYDAQD_INGEST_CLASSIFICATION_BY_CC_PAIR).
 
     The current implementation deliberately does not trust caller metadata.
     """
@@ -113,7 +116,7 @@ def classify_onyx_document(
     content_hash = hashlib.sha256(canonical_bytes).hexdigest()
 
     return TrustedOnyxDocumentMetadata(
-        classification=ClassificationLevel.RAW_SECRET,
+        classification=ingest_default_classification(cc_pair_id),
         content_hash=content_hash,
     )
 
