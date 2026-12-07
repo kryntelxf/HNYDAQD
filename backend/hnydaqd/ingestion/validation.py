@@ -60,6 +60,40 @@ def compute_document_hash(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
 
 
+INGEST_DEFAULT_ENV = "HNYDAQD_INGEST_CLASSIFICATION"
+INGEST_BY_CC_PAIR_ENV = "HNYDAQD_INGEST_CLASSIFICATION_BY_CC_PAIR"
+
+
+def _parse_level(raw: str) -> ClassificationLevel:
+    try:
+        return ClassificationLevel(raw.strip().upper())
+    except ValueError:
+        return ClassificationLevel.RAW_SECRET  # fail closed
+
+
+def ingest_default_classification(
+    cc_pair_id: int | None = None,
+) -> ClassificationLevel:
+    """Operator-controlled classification for newly ingested documents.
+
+    Trust comes from deployment configuration, never from request content:
+    - HNYDAQD_INGEST_CLASSIFICATION_BY_CC_PAIR="3=INTERNAL,5=CONFIDENTIAL" maps a
+      connector-credential pair to a level (API ingestion only);
+    - HNYDAQD_INGEST_CLASSIFICATION sets the default for everything else;
+    - when neither applies, or a value is invalid, the result is RAW_SECRET.
+    """
+    if cc_pair_id is not None:
+        for pair in os.environ.get(INGEST_BY_CC_PAIR_ENV, "").split(","):
+            key, separator, value = pair.partition("=")
+            if separator and key.strip() == str(cc_pair_id):
+                return _parse_level(value)
+
+    raw = os.environ.get(INGEST_DEFAULT_ENV, "").strip()
+    if not raw:
+        return ClassificationLevel.RAW_SECRET
+    return _parse_level(raw)
+
+
 def classify_document(
     filename: str,
     content_preview: str | None = None,
@@ -69,7 +103,8 @@ def classify_document(
     """Determine classification using trusted input only.
 
     If a trusted classification is supplied by the HNYDAQD ingestion caller,
-    use it. Otherwise fail closed to RAW_SECRET.
+    use it. Otherwise use the operator-configured default, which fails closed to
+    RAW_SECRET.
 
     The filename and content preview are intentionally not trusted as
     classification authority.
@@ -80,4 +115,4 @@ def classify_document(
     if trusted_classification is not None:
         return trusted_classification
 
-    return ClassificationLevel.RAW_SECRET
+    return ingest_default_classification()
