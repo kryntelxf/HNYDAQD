@@ -1,0 +1,35 @@
+# HNYDAQD Test Matrix
+
+Maps the intended security scenarios to the tests that actually exist.
+
+Status: **CI-PROVEN** (a test runs in CI), **PARTIAL** (tested in part, see note),
+**NOT TESTED**. "Isolated" tests live in `backend/hnydaqd/tests/` and run without
+Onyx. "In Onyx" tests live in `backend/hnydaqd/tests_onyx/` and run inside real
+Onyx code in the `HNYDAQD Onyx Integration` workflow. No test runs a complete chat
+on a live Onyx stack.
+
+| Scenario | Status | Tests | Note |
+|---|---|---|---|
+| Authorized user retrieves permitted classification | CI-PROVEN | isolated: `test_owner_with_private_provider_sees_raw_secret`, `test_scientist_on_enterprise_safe_gets_confidential` | Gate level |
+| Unauthorized user cannot retrieve protected classification | CI-PROVEN | isolated: `test_investor_on_private_provider_sees_only_internal_and_below`; in Onyx: `test_open_url_blocks_raw_secret_for_non_admin_even_on_private` | |
+| Role comes from authentication, never from content or email text | CI-PROVEN | isolated: `test_email_substring_never_grants_scientist`, `test_scientist_requires_exact_verified_allowlist`; in Onyx: `test_real_onyx_user_roles` | |
+| Search path: protected chunk removed before model context | PARTIAL | in Onyx: `test_search_tool_gate_*` | Calls the real gate method with a stand-in object; the full `SearchTool.search()` is not executed |
+| Tool path: `open_url` cannot bypass the gate | CI-PROVEN | in Onyx: `test_open_url_*` | ACL and section building are stubbed |
+| Agent / deep-research path | PARTIAL | none at agent level | Covered by construction: agents use the same tool instances (code reading) |
+| Federated retrieval path | PARTIAL | isolated: `test_federated_chunk_*` | Chunks without trusted metadata are blocked; real federated retrieval is not executed |
+| Multi-query / repeated queries cannot bypass disclosure limits | PARTIAL | isolated: `test_gate_budget_is_cumulative_across_calls` | Tested at gate level; a real multi-query SearchTool run is not |
+| Spoofed classification from a connector | CI-PROVEN | isolated: `test_spoofed_public_becomes_raw_secret_after_strip`; in Onyx: `test_connector_runner_strips_untrusted_reserved_metadata`, `test_stripped_spoof_is_raw_secret_after_real_encoding` | |
+| Classification survives index encoding | PARTIAL | in Onyx: `test_classification_survives_real_onyx_metadata_encoding` | Real Onyx encode/decode; a running OpenSearch is not used |
+| User and project files respect provider ceiling | PARTIAL | isolated: `test_user_files.py` | Guard function tested; `prepare_chat_turn` not executed |
+| External tools removed on sensitive models | PARTIAL | isolated: `test_egress.py` | Decision function tested; `tool_constructor` not executed |
+| Output DLP: protected text cannot be echoed (answer stream) | CI-PROVEN | isolated: `test_output_dlp.py`; in Onyx: `test_renderer_redacts_protected_text_in_stream_and_saved_answer` | Verbatim only; paraphrase is not detected |
+| Output DLP: sandbox text output, text files, coding-agent answer | PARTIAL | isolated: `test_artifact_dlp.py` | Scanner tested; `python_tool` / `coding_agent_tool` bodies not executed (import only) |
+| Cumulative disclosure budget | CI-PROVEN | isolated: `test_windowed_ledger.py` | Defaults not calibrated |
+| Audit records decisions without content | CI-PROVEN | isolated: audit assertions in the gate, ledger, DLP, egress tests | |
+| Audit chain integrity, persistence, multi-process safety | CI-PROVEN | isolated: `test_audit_persistence.py` | |
+| Audit tail truncation / rewrite detected via anchors | CI-PROVEN | isolated: `test_audit_anchor.py` | Needs the operator to create and store anchors |
+| Revocation takes effect on the next request | CI-PROVEN | in Onyx: `test_revocation_takes_effect_on_the_next_request` | Environment allow-lists need a restart to change |
+| Encryption at rest | NOT TESTED | `test_encryption*` covers the library only | Not applied to any data |
+| Prompt injection from tool or document content | NOT TESTED | none | Contained structurally, not detected (see SD-013) |
+| Sandbox network isolation | NOT TESTED | none | Enforced outside this repository |
+| Complete chat on a live Onyx stack | NOT TESTED | none | Requires a Docker host |
