@@ -158,3 +158,29 @@ def test_empty_input_is_noop() -> None:
         [], user_id="u4", user_role=UserRole.OWNER, llm_providers=["openai"]
     )
     assert d.allowed == [] and d.blocked_count == 0
+
+
+def test_federated_chunk_without_trusted_metadata_is_blocked_on_external() -> None:
+    # Federated sources (for example Slack search) return chunks that never went
+    # through HNYDAQD ingestion, so they carry no trusted classification.
+    chunk = FakeChunk("slack-msg", SYNTHETIC_SECRET, {})
+    chunk.is_federated = True
+    d = gate_retrieved_chunks(
+        [chunk], user_id="u1", user_role=UserRole.OWNER, llm_providers=["openai"]
+    )
+    assert d.allowed == []
+    assert d.blocked_by_level == {"RAW_SECRET": 1}
+
+
+def test_federated_chunk_reaches_only_a_private_model_for_the_owner(monkeypatch) -> None:
+    monkeypatch.setenv("HNYDAQD_PRIVATE_LLM_PROVIDERS", "ollama")
+    chunk = FakeChunk("slack-msg", "x", {})
+    chunk.is_federated = True
+    owner = gate_retrieved_chunks(
+        [chunk], user_id="o", user_role=UserRole.OWNER, llm_providers=["ollama"]
+    )
+    investor = gate_retrieved_chunks(
+        [chunk], user_id="i", user_role=UserRole.INVESTOR, llm_providers=["ollama"]
+    )
+    assert len(owner.allowed) == 1
+    assert investor.allowed == []
