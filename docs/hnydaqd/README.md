@@ -11,6 +11,8 @@ independently audited product.**
 - [SECURITY_DECISIONS.md](./SECURITY_DECISIONS.md): why it is built this way.
 - [DEPLOYMENT.md](./DEPLOYMENT.md): configuration and rollout.
 - [LICENSE_INVENTORY.md](./LICENSE_INVENTORY.md): what is ours vs Onyx's.
+- [PROJECT_STATUS.md](./PROJECT_STATUS.md): what "done" means, tier by tier.
+- [DILIGENCE_PACKAGE.md](./DILIGENCE_PACKAGE.md): what can be shown to acquirers, in stages.
 
 ## Evidence levels used in these documents
 
@@ -28,4 +30,4 @@ integration points are not executed by CI.
 - Source: `backend/hnydaqd/`
 - Onyx integration points: see the matrix in THREAT_MODEL.md
 - Deployment overlay: `deployment/hnydaqd/`
-- CI: `.github/workflows/final-hnydaqd.yml`, `hnydaqd-sbom.yml`, `hnydaqd-demo.yml`
+- CI: `.github/workflows/final-hnydaqd.yml`, `hnydaqd-onyx-integration.yml`, `hnydaqd-sbom.yml`, `hnydaqd-demo.yml`
