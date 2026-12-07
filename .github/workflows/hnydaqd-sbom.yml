@@ -7,6 +7,7 @@ on:
     paths:
       - "backend/hnydaqd/requirements.txt"
       - "backend/hnydaqd/**/requirements.txt"
+      - "backend/requirements/default.txt"
   workflow_dispatch:
 
 permissions:
@@ -36,9 +37,26 @@ jobs:
             --output hnydaqd-sbom.json \
             --output-format JSON
 
-      - name: Upload SBOM as artifact
+      - name: Upload HNYDAQD SBOM
         uses: actions/upload-artifact@v5
         with:
           name: hnydaqd-sbom
           path: hnydaqd-sbom.json
           retention-days: 365
+
+      # Non-blocking until proven: the Onyx requirements file is hash-pinned.
+      - name: Generate SBOM for Onyx backend requirements
+        continue-on-error: true
+        run: |
+          cyclonedx-py requirements \
+            --input backend/requirements/default.txt \
+            --output onyx-backend-sbom.json \
+            --output-format JSON
+
+      - name: Upload Onyx backend SBOM
+        uses: actions/upload-artifact@v5
+        with:
+          name: onyx-backend-sbom
+          path: onyx-backend-sbom.json
+          retention-days: 365
+          if-no-files-found: warn
