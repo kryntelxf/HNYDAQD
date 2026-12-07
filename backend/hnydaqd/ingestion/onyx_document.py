@@ -1,137 +1,325 @@
-"""Trusted HNYDAQD ingestion boundary for structured Onyx documents.
+from datetime import datetime, timezone
+from uuid import UUID
 
-This module handles documents submitted through the Onyx ingestion API,
-where the caller provides a structured Document rather than raw file bytes.
+from fastapi import APIRouter, Depends
+from sqlalchemy.orm import Session
 
-Security rules:
-- HNYDAQD reserved metadata supplied by the caller is never trusted.
-- Classification defaults to RAW_SECRET.
-- The canonical document representation receives a SHA-256 content hash.
-- Only HNYDAQD-generated metadata is returned as trusted metadata.
-"""
-
-from __future__ import annotations
-
-import hashlib
-import json
-from dataclasses import dataclass
-from typing import Any
-
-from hnydaqd.config import ClassificationLevel
-from hnydaqd.policy.metadata import (
-    HNYDAQD_CLASSIFICATION_METADATA_KEY,
-    HNYDAQD_CONTENT_HASH_METADATA_KEY,
-    HNYDAQD_MANAGED_METADATA_KEY,
-    HNYDAQD_MANAGED_VALUE,
+from onyx.auth.permissions import require_permission
+from onyx.configs.constants import DEFAULT_CC_PAIR_ID, PUBLIC_API_TAGS
+from onyx.connectors.models import Document, IndexAttemptMetadata, TabularSection
+from onyx.db.connector_credential_pair import (
+    CCPairAccessLevel,
+    get_cc_pair_ids_for_document,
+    get_connector_credential_pair_from_id,
+    verify_user_can_manage_all_cc_pairs,
+    verify_user_has_access_to_cc_pair,
 )
-from onyx.connectors.models import Document
+from onyx.db.document import (
+    delete_documents_complete,
+    get_document,
+    get_documents_by_cc_pair,
+    get_ingestion_documents,
+)
+from onyx.db.engine.sql_engine import get_session
+from onyx.db.enums import Permission
+from onyx.db.models import User
+from onyx.db.port_orphan_candidate import (
+    delete_port_orphan_candidates_by_id,
+    record_port_orphan_candidates_for_document,
+)
+from onyx.db.search_settings import (
+    get_active_search_settings,
+)
+from onyx.db.user_file import get_owned_file_ids, get_user_file_by_id
+from onyx.document_index.factory import get_default_document_index
+from onyx.error_handling.error_codes import OnyxErrorCode
+from onyx.error_handling.exceptions import OnyxError
+from onyx.indexing.adapters.document_indexing_adapter import (
+    DocumentIndexingBatchAdapter,
+)
+from onyx.indexing.embedder import DefaultIndexingEmbedder
+from onyx.indexing.indexing_pipeline import run_indexing_pipeline
+from onyx.server.onyx_api.models import (
+    DocMinimalInfo,
+    IngestionDocument,
+    IngestionResult,
+)
+from onyx.server.utils_vector_db import require_vector_db
+from onyx.utils.logger import setup_logger
+from shared_configs.contextvars import get_current_tenant_id
 
-
-@dataclass(frozen=True)
-class TrustedOnyxDocumentMetadata:
-    """Trusted HNYDAQD metadata for a structured Onyx Document."""
-
-    classification: ClassificationLevel
-    content_hash: str
-
-    @property
-    def document_metadata(self) -> dict[str, str]:
-        """Return metadata safe to merge into the Onyx Document."""
-        return {
-            HNYDAQD_MANAGED_METADATA_KEY: HNYDAQD_MANAGED_VALUE,
-            HNYDAQD_CLASSIFICATION_METADATA_KEY: self.classification.value,
-            HNYDAQD_CONTENT_HASH_METADATA_KEY: self.content_hash,
-        }
-
-
-_RESERVED_HNYDAQD_KEYS = frozenset(
-    {
-        HNYDAQD_MANAGED_METADATA_KEY,
-        HNYDAQD_CLASSIFICATION_METADATA_KEY,
-        HNYDAQD_CONTENT_HASH_METADATA_KEY,
-    }
+from hnydaqd.ingestion.onyx_document import (
+    attach_trusted_metadata,
+    classify_onyx_document,
 )
 
+logger = setup_logger()
 
-def _canonical_document_payload(document: Document) -> dict[str, Any]:
-    """Build a stable representation for hashing.
+# not using /api to avoid confusion with nginx api path routing
+router = APIRouter(prefix="/onyx-api", tags=PUBLIC_API_TAGS)
 
-    HNYDAQD trust markers are removed before hashing so a caller cannot
-    influence the trusted content hash through forged security metadata.
-    """
-    metadata = {
-        key: value
-        for key, value in document.metadata.items()
-        if key not in _RESERVED_HNYDAQD_KEYS
+
+@router.get("/connector-docs/{cc_pair_id}")
+def get_docs_by_connector_credential_pair(
+    cc_pair_id: int,
+    user: User = Depends(
+        require_permission(Permission.MANAGE_CONNECTORS, allow_scope=True)
+    ),
+    db_session: Session = Depends(get_session),
+) -> list[DocMinimalInfo]:
+    # GATE 2
+    if not verify_user_has_access_to_cc_pair(
+        cc_pair_id, db_session, user, CCPairAccessLevel.OPERATE
+    ):
+        raise OnyxError(
+            OnyxErrorCode.INSUFFICIENT_PERMISSIONS,
+            "Connection not found for current user's permissions",
+        )
+
+    db_docs = get_documents_by_cc_pair(cc_pair_id=cc_pair_id, db_session=db_session)
+    return [
+        DocMinimalInfo(
+            document_id=doc.id,
+            semantic_id=doc.semantic_id,
+            link=doc.link,
+        )
+        for doc in db_docs
+    ]
+
+
+@router.get("/ingestion")
+def get_ingestion_docs(
+    _: User = Depends(require_permission(Permission.MANAGE_CONNECTORS)),
+    db_session: Session = Depends(get_session),
+) -> list[DocMinimalInfo]:
+    # no allow_scope: lists every ingested doc org-wide, which no group scope can bound
+    db_docs = get_ingestion_documents(db_session)
+    return [
+        DocMinimalInfo(
+            document_id=doc.id,
+            semantic_id=doc.semantic_id,
+            link=doc.link,
+        )
+        for doc in db_docs
+    ]
+
+
+@router.post("/ingestion", dependencies=[Depends(require_vector_db)])
+def upsert_ingestion_doc(
+    doc_info: IngestionDocument,
+    user: User = Depends(
+        require_permission(Permission.MANAGE_CONNECTORS, allow_scope=True)
+    ),
+    db_session: Session = Depends(get_session),
+) -> IngestionResult:
+    tenant_id = get_current_tenant_id()
+
+    if doc_info.document.file_id is not None:
+        raise OnyxError(
+            OnyxErrorCode.VALIDATION_ERROR,
+            "file_id may not be set on an ingested document",
+        )
+    for section in doc_info.document.sections:
+        if isinstance(section, TabularSection):
+            raise OnyxError(
+                OnyxErrorCode.VALIDATION_ERROR,
+                "Sections referencing file store content are not supported",
+            )
+
+    image_file_ids = {
+        section.image_file_id
+        for section in doc_info.document.sections
+        if section.image_file_id is not None
     }
+    if (
+        image_file_ids
+        and get_owned_file_ids(image_file_ids, user.id, db_session) != image_file_ids
+    ):
+        raise OnyxError(
+            OnyxErrorCode.VALIDATION_ERROR,
+            "Image references must identify files uploaded by the current user",
+        )
 
-    return {
-        "id": document.id,
-        "semantic_identifier": document.semantic_identifier,
-        "title": document.title,
-        "source": document.source.value,
-        "metadata": metadata,
-        "sections": [
-            section.model_dump(mode="json")
-            for section in document.sections
-        ],
-        "doc_updated_at": (
-            document.doc_updated_at.isoformat()
-            if document.doc_updated_at
-            else None
+    doc_info.document.from_ingestion_api = True
+
+    if doc_info.document.doc_updated_at is None:
+        doc_info.document.doc_updated_at = datetime.now(tz=timezone.utc)
+
+    document = Document.from_base(doc_info.document)
+
+    trusted_metadata = classify_onyx_document(document=document)
+    document = attach_trusted_metadata(
+        document=document,
+        trusted_metadata=trusted_metadata,
+    )
+
+    target_cc_pair_id = doc_info.cc_pair_id or DEFAULT_CC_PAIR_ID
+    cc_pair = get_connector_credential_pair_from_id(
+        db_session=db_session,
+        cc_pair_id=target_cc_pair_id,
+    )
+    if cc_pair is None:
+        raise OnyxError(
+            OnyxErrorCode.CONNECTOR_NOT_FOUND,
+            "Connector-Credential Pair specified does not exist",
+        )
+
+    # GATE 2: the default pair is public, so a scoped manager cannot ingest into it
+    if not verify_user_has_access_to_cc_pair(
+        target_cc_pair_id, db_session, user, CCPairAccessLevel.EDIT
+    ):
+        raise OnyxError(
+            OnyxErrorCode.INSUFFICIENT_PERMISSIONS,
+            "Connection not found for current user's permissions",
+        )
+
+    # GATE 2 on every pair serving this id — the upsert rewrites the shared doc row and
+    # replaces its chunks. Must run before the pipeline, which adds the target as owner.
+    existing_cc_pair_ids = get_cc_pair_ids_for_document(db_session, document.id)
+    if existing_cc_pair_ids and not verify_user_can_manage_all_cc_pairs(
+        existing_cc_pair_ids, db_session, user, CCPairAccessLevel.EDIT
+    ):
+        raise OnyxError(
+            OnyxErrorCode.INSUFFICIENT_PERMISSIONS,
+            "Connection not found for current user's permissions",
+        )
+
+    # a user file has no doc row or cc_pair link, so the gate above sees an empty set
+    # and would let this replace its chunks. get_user_file_by_id raises on a non-uuid
+    try:
+        posted_user_file_id: UUID | None = UUID(document.id)
+    except ValueError:
+        posted_user_file_id = None
+    if posted_user_file_id is not None and get_user_file_by_id(
+        posted_user_file_id, db_session
+    ):
+        raise OnyxError(
+            OnyxErrorCode.VALIDATION_ERROR,
+            "Document ID is reserved for a user file",
+        )
+
+    # Index into the primary and, while one is building, the secondary index.
+    # Embedder, index and settings id of each write come from the same settings
+    # row: a swap between two lookups would pair one model's embedder with
+    # another model's index.
+    active_search_settings = get_active_search_settings(db_session)
+    document_index = get_default_document_index(active_search_settings.primary, None)
+    index_embedding_model = DefaultIndexingEmbedder.from_db_search_settings(
+        search_settings=active_search_settings.primary
+    )
+
+    # Build adapter for primary indexing
+    adapter = DocumentIndexingBatchAdapter(
+        connector_id=cc_pair.connector_id,
+        credential_id=cc_pair.credential_id,
+        tenant_id=tenant_id,
+        index_attempt_metadata=IndexAttemptMetadata(
+            connector_id=cc_pair.connector_id,
+            credential_id=cc_pair.credential_id,
         ),
-        "doc_created_at": (
-            document.doc_created_at.isoformat()
-            if document.doc_created_at
-            else None
-        ),
-    }
+    )
 
+    indexing_pipeline_result = run_indexing_pipeline(
+        embedder=index_embedding_model,
+        document_index=document_index,
+        ignore_time_skip=True,
+        db_session=db_session,
+        tenant_id=tenant_id,
+        document_batch=[document],
+        request_id=None,
+        adapter=adapter,
+        written_search_settings_id=active_search_settings.primary.id,
+    )
 
-def classify_onyx_document(
-    *,
-    document: Document,
-) -> TrustedOnyxDocumentMetadata:
-    """Classify a structured Onyx document through HNYDAQD.
+    # If there's a secondary index being built, index the doc but don't use it for return here
+    sec_search_settings = active_search_settings.secondary
+    if sec_search_settings is not None:
+        new_index_embedding_model = DefaultIndexingEmbedder.from_db_search_settings(
+            search_settings=sec_search_settings
+        )
+        sec_document_index = get_default_document_index(sec_search_settings, None)
 
-    Structured ingestion does not provide a raw uploaded filename/byte stream,
-    so it uses the same fail-closed classification rule as HNYDAQD's normal
-    ingestion path: RAW_SECRET unless a future trusted workflow explicitly
-    supplies a lower classification.
+        run_indexing_pipeline(
+            embedder=new_index_embedding_model,
+            document_index=sec_document_index,
+            ignore_time_skip=True,
+            # FUTURE write: skip content_hash dedup, else the primary run's hash
+            # suppresses this into a no-op.
+            index_to_secondary=True,
+            db_session=db_session,
+            tenant_id=tenant_id,
+            document_batch=[document],
+            request_id=None,
+            adapter=adapter,
+            written_search_settings_id=sec_search_settings.id,
+        )
 
-    The current implementation deliberately does not trust caller metadata.
-    """
-    payload = _canonical_document_payload(document)
-
-    canonical_bytes = json.dumps(
-        payload,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    ).encode("utf-8")
-
-    content_hash = hashlib.sha256(canonical_bytes).hexdigest()
-
-    return TrustedOnyxDocumentMetadata(
-        classification=ClassificationLevel.RAW_SECRET,
-        content_hash=content_hash,
+    return IngestionResult(
+        document_id=document.id,
+        already_existed=indexing_pipeline_result.new_docs == 0,
     )
 
 
-def attach_trusted_metadata(
-    *,
-    document: Document,
-    trusted_metadata: TrustedOnyxDocumentMetadata,
-) -> Document:
-    """Attach HNYDAQD-generated metadata after removing forged markers."""
+@router.delete("/ingestion/{document_id}", dependencies=[Depends(require_vector_db)])
+def delete_ingestion_doc(
+    document_id: str,
+    user: User = Depends(
+        require_permission(Permission.MANAGE_CONNECTORS, allow_scope=True)
+    ),
+    db_session: Session = Depends(get_session),
+) -> None:
+    # Verify the document exists and was created via the ingestion API
+    document = get_document(document_id=document_id, db_session=db_session)
+    if document is None:
+        raise OnyxError(OnyxErrorCode.DOCUMENT_NOT_FOUND, "Document not found")
 
-    sanitized_metadata = {
-        key: value
-        for key, value in document.metadata.items()
-        if key not in _RESERVED_HNYDAQD_KEYS
-    }
+    if not document.from_ingestion_api:
+        raise OnyxError(
+            OnyxErrorCode.VALIDATION_ERROR,
+            "Document was not created via the ingestion API",
+        )
 
-    sanitized_metadata.update(trusted_metadata.document_metadata)
-    document.metadata = sanitized_metadata
+    # GATE 2 on every owning pair — one is not enough to drop a doc another group serves
+    if not verify_user_can_manage_all_cc_pairs(
+        get_cc_pair_ids_for_document(db_session, document_id),
+        db_session,
+        user,
+        CCPairAccessLevel.EDIT,
+    ):
+        raise OnyxError(
+            OnyxErrorCode.INSUFFICIENT_PERMISSIONS,
+            "Connection not found for current user's permissions",
+        )
 
-    return document
+    active_search_settings = get_active_search_settings(db_session)
+
+    # If a port is filling a target index, record this delete before the index delete
+    # below so a racing create-only copy that resurrects the doc is swept back out.
+    recorded_ids = record_port_orphan_candidates_for_document(
+        db_session,
+        document_id,
+        active_search_settings.primary,
+        active_search_settings.secondary,
+    )
+    if recorded_ids:
+        db_session.commit()
+
+    document_index = get_default_document_index(
+        active_search_settings.primary,
+        active_search_settings.secondary,
+    )
+    try:
+        document_index.delete(
+            document_id,
+            chunk_count=document.chunk_count,
+        )
+        delete_documents_complete(db_session, [document_id])
+    except Exception:
+        # A failed DB delete leaves the session aborted; roll back before the candidate
+        # cleanup or it raises and masks the real error. The doc stays live (no retry here),
+        # so drop only the rows this call inserted to keep the sweep off its live chunks.
+        db_session.rollback()
+        if recorded_ids:
+            delete_port_orphan_candidates_by_id(db_session, recorded_ids)
+            db_session.commit()
+        raise
