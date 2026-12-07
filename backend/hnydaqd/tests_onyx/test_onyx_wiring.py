@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from hnydaqd.disclosure.window import default_windowed_ledger
 from hnydaqd.dlp.fingerprint import default_registry, register_protected_text
 from hnydaqd.identity.roles import UserRole
 from hnydaqd.policy.metadata import (
@@ -53,6 +54,7 @@ def _meta(level: str) -> dict:
 @pytest.fixture(autouse=True)
 def _env(monkeypatch) -> None:
     default_registry.clear()
+    default_windowed_ledger.clear()
     for name in (
         "HNYDAQD_RETRIEVAL_GATE",
         "HNYDAQD_OWNER_EMAILS",
@@ -347,3 +349,34 @@ def test_stripped_spoof_is_raw_secret_after_real_encoding() -> None:
     restored = _through_real_index_encoding(spoofed)
     assert classification_from_metadata(restored) == ClassificationLevel.RAW_SECRET
     assert restored == {"author": "attacker"}
+
+
+def test_revocation_takes_effect_on_the_next_request(monkeypatch) -> None:
+    """Role is resolved live from Onyx permissions; nothing is cached."""
+    from onyx.db.enums import Permission
+    from onyx.db.models import User
+    from hnydaqd.identity.onyx_user import resolve_hnydaqd_role
+    from hnydaqd.policy.onyx_gate import gate_chunks_for_user
+
+    monkeypatch.setenv("HNYDAQD_PRIVATE_LLM_PROVIDERS", "ollama")
+    user = User(
+        email="former-admin@example.com",
+        hashed_password="x",
+        is_active=True,
+        is_verified=True,
+        effective_permissions=[Permission.FULL_ADMIN_PANEL_ACCESS.value],
+    )
+    chunks = [FakeChunk("raw", metadata=_meta("RAW_SECRET"))]
+
+    before = gate_chunks_for_user(
+        chunks, user=user, llm_providers=["ollama"], purpose="revocation-test"
+    )
+    assert resolve_hnydaqd_role(user) == UserRole.OWNER
+    assert len(before) == 1
+
+    user.effective_permissions = []  # admin rights revoked
+    after = gate_chunks_for_user(
+        chunks, user=user, llm_providers=["ollama"], purpose="revocation-test"
+    )
+    assert resolve_hnydaqd_role(user) == UserRole.INVESTOR
+    assert after == []
