@@ -1,8 +1,15 @@
+import os
+
 from fastapi import APIRouter
 from pydantic import BaseModel
 
 from hnydaqd.audit.sink import default_audit_sink
 from hnydaqd.config import CLASSIFICATION_RANK
+from hnydaqd.disclosure.window import ledger_limits
+from hnydaqd.ingestion.validation import ingest_default_classification
+from hnydaqd.policy.egress import SANDBOX_AS_EXTERNAL_ENV
+from hnydaqd.policy.retrieval import gate_mode
+from hnydaqd.policy.user_files import user_file_classification
 from hnydaqd.providers.router import PROVIDER_MAX_LEVEL
 
 router = APIRouter(prefix="/hnydaqd", tags=["hnydaqd-security"])
@@ -11,6 +18,18 @@ router = APIRouter(prefix="/hnydaqd", tags=["hnydaqd-security"])
 class AuditSummary(BaseModel):
     total_events: int
     integrity_ok: bool
+    persistent: bool = False
+    persist_failures: int = 0
+
+
+class ControlSummary(BaseModel):
+    """Effective, non-secret control settings of this process."""
+
+    gate_mode: str
+    ingest_default_classification: str
+    user_file_classification: str
+    disclosure_ledger_enabled: bool
+    sandbox_treated_as_external: bool
 
 
 class ClassificationSummary(BaseModel):
@@ -25,6 +44,7 @@ class ProviderSummary(BaseModel):
 
 class SecurityStatusResponse(BaseModel):
     audit: AuditSummary
+    controls: ControlSummary | None = None
     classifications: list[ClassificationSummary]
     providers: list[ProviderSummary]
 
@@ -42,6 +62,17 @@ def get_security_status() -> SecurityStatusResponse:
         audit=AuditSummary(
             total_events=sink.count(),
             integrity_ok=integrity_ok,
+            persistent=sink.persistent,
+            persist_failures=sink.persist_failures,
+        ),
+        controls=ControlSummary(
+            gate_mode=gate_mode(),
+            ingest_default_classification=ingest_default_classification().value,
+            user_file_classification=user_file_classification().value,
+            disclosure_ledger_enabled=ledger_limits().enabled,
+            sandbox_treated_as_external=(
+                os.environ.get(SANDBOX_AS_EXTERNAL_ENV, "").strip().lower() == "true"
+            ),
         ),
         classifications=[
             ClassificationSummary(level=level.value, rank=rank)
