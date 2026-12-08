@@ -1,0 +1,45 @@
+"""Mount the HNYDAQD status API into the Onyx app, behind admin permission.
+
+Fail closed: if the admin permission dependency cannot be built, the router is
+NOT mounted. It is never mounted without authentication.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any, Callable
+
+from fastapi import APIRouter
+
+from hnydaqd.api.security_status import router as status_router
+
+logger = logging.getLogger(__name__)
+
+
+def _admin_dependency() -> Any:
+    """FastAPI dependency requiring the Onyx full-admin permission."""
+    from fastapi import Depends
+
+    from onyx.auth.permissions import require_permission
+    from onyx.db.enums import Permission
+
+    return Depends(require_permission(Permission.FULL_ADMIN_PANEL_ACCESS))
+
+
+def mount_hnydaqd_api(
+    application: Any,
+    include_router: Callable[..., None],
+    router: APIRouter = status_router,
+) -> bool:
+    """Mount the status API. Returns True only if it was mounted with auth."""
+    try:
+        dependency = _admin_dependency()
+    except Exception:  # noqa: BLE001 - never mount without authentication
+        logger.error(
+            "HNYDAQD: admin permission dependency unavailable; "
+            "status API NOT mounted",
+            exc_info=True,
+        )
+        return False
+    include_router(application, router, dependencies=[dependency])
+    return True
