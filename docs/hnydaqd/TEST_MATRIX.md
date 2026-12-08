@@ -32,4 +32,4 @@ on a live Onyx stack.
 | Encryption at rest | NOT TESTED | `test_encryption*` covers the library only | Not applied to any data |
 | Prompt injection from tool or document content | NOT TESTED | none | Contained structurally, not detected (see SD-013) |
 | Sandbox network isolation | NOT TESTED | none | Enforced outside this repository |
-| Complete chat on a live Onyx stack | NOT TESTED | none | Requires a Docker host |
+| Complete chat on a live Onyx stack | NOT TESTED | none | Requires a Docker host. A runbook and tools exist (`E2E_RUNBOOK.md`, `scripts/hnydaqd_e2e/`, tools unit-tested in `test_e2e_tools.py`) but it has never been run |
