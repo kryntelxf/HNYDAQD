@@ -10,6 +10,7 @@ independently audited product.**
 - [KNOWN_LIMITATIONS.md](./KNOWN_LIMITATIONS.md): what is NOT done or NOT proven.
 - [SECURITY_DECISIONS.md](./SECURITY_DECISIONS.md): why it is built this way.
 - [DEPLOYMENT.md](./DEPLOYMENT.md): configuration and rollout.
+- [E2E_RUNBOOK.md](./E2E_RUNBOOK.md): step-by-step live check with a recording mock model (never executed).
 - [TEST_MATRIX.md](./TEST_MATRIX.md): which scenarios are actually tested, and how.
 - [LICENSE_INVENTORY.md](./LICENSE_INVENTORY.md): what is ours vs Onyx's.
 - [PROJECT_STATUS.md](./PROJECT_STATUS.md): what "done" means, tier by tier.
