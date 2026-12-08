@@ -17,6 +17,13 @@ server; indexing, embedding, and connector sanitization run in the background
 workers. Other services (for example `mcp_server`, `webhook_server`) are not
 covered by the overlay and have not been audited.
 
+## Embedding provider note
+
+Documents classified above INTERNAL cannot be embedded by a provider that is not
+declared private. If your embedding model server runs inside your own boundary
+(the default bundled server does), set `HNYDAQD_EMBEDDING_MODEL_SERVER_PRIVATE=true`;
+otherwise ingestion of RAW_SECRET or CONFIDENTIAL documents fails by design.
+
 ## Recommended rollout
 
 1. Start with `HNYDAQD_RETRIEVAL_GATE=audit` and read the logs/audit events to
