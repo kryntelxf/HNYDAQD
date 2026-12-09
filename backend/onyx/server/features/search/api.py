@@ -1,219 +1,344 @@
+"""Search API endpoints (POST /api/search and POST /api/search/raw).
+
+/search runs SearchTool.search, the same multi-stage search as chat, and
+returns ranked results with no LLM answer.
+/search/raw runs the same retrieval with no LLM step, for callers that rank
+results themselves.
+
+Intended for programmatic consumers (onyx-cli, Craft sandbox, integrations).
+
+Not the same as the Onyx Search UI backend at /api/search/send-search-message
+(ee/onyx/server/query_and_chat/search_backend.py), which calls search_pipeline()
+directly — a lighter-weight flow with optional query expansion.
+"""
+
+import json
+from functools import partial
+from typing import cast
+
 from fastapi import APIRouter, Depends, Header
+from hnydaqd.policy.onyx_gate import CLIENT_HEADER
 from sqlalchemy.orm import Session
 
-from onyx.auth.users import current_user
-from onyx.chat.models import ChatSessionCreationResponse
-from onyx.configs.constants import DEFAULT_PERSONA_ID
-from onyx.context.search.preprocessing.access_filters import build_access_filters_for_user
+from onyx.auth.permissions import has_global_permission, require_permission
+from onyx.configs.constants import PUBLIC_API_TAGS, MessageType
+from onyx.context.search.models import BaseFilters, PersonaSearchInfo, TimeRange
 from onyx.db.engine.sql_engine import get_session
-from onyx.db.models import User
+from onyx.db.enums import Permission
+from onyx.db.llm import (
+    can_user_access_llm_provider,
+    fetch_existing_llm_provider,
+    fetch_user_group_ids,
+)
+from onyx.db.models import Persona, User
 from onyx.db.persona import get_persona_by_id
 from onyx.db.search_settings import get_current_search_settings
-from onyx.natural_language_processing.search_nlp_models import EmbeddingModel
-from onyx.secondary_llm_flows.query_expansion import (
-    keyword_query_expansion,
-    semantic_query_rephrase,
+from onyx.db.tools import get_tools
+from onyx.document_index.factory import get_default_document_index
+from onyx.error_handling.error_codes import OnyxErrorCode
+from onyx.error_handling.exceptions import OnyxError
+from onyx.llm.factory import (
+    get_default_llm,
+    get_llm_for_persona,
+    get_search_selection_llm,
+    llm_from_provider,
 )
+from onyx.server.api_key_usage import check_api_key_usage
 from onyx.server.features.search.models import (
+    BaseSearchRequest,
     RawSearchRequest,
     SearchRequest,
     SearchResponse,
     SearchResult,
 )
-from onyx.server.features.search.utils import (
-    _convert_sections_to_search_results,
-    get_retrieval_filters,
-    resolve_search_persona,
+from onyx.server.manage.llm.models import LLMProviderView
+from onyx.server.query_and_chat.token_limit import (
+    check_model_spend_limits,
+    check_token_rate_limits,
 )
-from onyx.server.query_and_chat.chat_backend import (
-    handle_stream_message_objects,
-    translate_message_to_chat_response,
-)
+from onyx.server.settings.store import load_settings
+from onyx.server.usage_limits import check_llm_cost_limit_for_provider
+from onyx.server.utils_vector_db import require_vector_db
+from onyx.tools.constants import SEARCH_TOOL_ID
+from onyx.tools.models import ChatMinimalTextMessage, ToolContext
 from onyx.tools.tool_implementations.search.search_tool import SearchTool
-from onyx.utils.logger import setup_logger
-from shared_configs.configs import (
-    DOC_EMBEDDING_CONTEXT_SIZE,
-    MODEL_SERVER_HOST,
-    MODEL_SERVER_PORT,
+from onyx.tracing.framework.create import (
+    SearchTraceMetadata,
+    function_span,
+    trace,
 )
+from onyx.tracing.framework.spans import SpanError
+from onyx.utils.fleet_query_telemetry import QueryMode, telemetry_query
 from shared_configs.contextvars import get_current_tenant_id
-
-from hnydaqd.policy.onyx_gate import CLIENT_HEADER
-
-logger = setup_logger()
 
 router = APIRouter(prefix="/search")
 
 
-@router.post("/search")
+@router.post(
+    "",
+    # Budgets run before check_api_key_usage so rejected calls aren't counted.
+    dependencies=[
+        Depends(require_vector_db),
+        Depends(check_token_rate_limits),
+        Depends(check_api_key_usage),
+    ],
+    tags=PUBLIC_API_TAGS,
+)
+@telemetry_query(mode=QueryMode.SEARCH)
 def search(
     request: SearchRequest,
-    user: User | None = Depends(current_user),
+    user: User = Depends(require_permission(Permission.READ_SEARCH)),
     db_session: Session = Depends(get_session),
     hnydaqd_client: str | None = Header(default=None, alias=CLIENT_HEADER),
 ) -> SearchResponse:
-    """Semantic search over the user's connected knowledge.
-
-    This is the search endpoint used by the Search UI and by code that
-    wants the full search pipeline (query expansion, LLM rerank,
-    document selection). The results are the same objects that the
-    chat agent's search tool would see.
-
-    Query parameters:
-      - query: required natural-language query
-      - sources: optional list of DocumentSource values to scope
-      - document_sets: optional list of document set names to scope
-      - time_cutoff: optional ISO 8601 timestamp (documents updated after)
-      - skip_query_expansion: when true, do not invoke the LLM for
-        semantic rephrasing / keyword extraction
-      - persona_id: optional persona to scope with
     """
-    persona_id = request.persona_id or DEFAULT_PERSONA_ID
-    persona, persona_search_info = resolve_search_persona(db_session, persona_id)
+    Search the Onyx index and get back ranked document sections.
 
-    user_selected_filters = get_retrieval_filters(request.sources, request.document_sets)
-    if request.time_cutoff is not None:
-        if user_selected_filters is None:
-            user_selected_filters = BaseFilters()
-        user_selected_filters = user_selected_filters.model_copy(
-            update={
-                "time_cutoff": request.time_cutoff,
-                "time_filter_field": request.time_filter_field,
-            }
+    Runs the same multi-stage retrieval as the Search action in chat — query
+    expansion, hybrid retrieval, reranking and section merging — and returns the
+    ranked sections without generating an answer. Results are ordered most
+    relevant first and are always filtered by the calling user's document
+    permissions. For results with no LLM calls, use `POST /search/raw`.
+    """
+    persona, persona_search_info = _load_persona(request.persona_id, user, db_session)
+
+    if request.provider:
+        provider_model = fetch_existing_llm_provider(request.provider, db_session)
+        if not provider_model:
+            raise OnyxError(
+                OnyxErrorCode.NOT_FOUND,
+                f"LLM provider '{request.provider}' not found",
+            )
+        user_group_ids = fetch_user_group_ids(db_session, user)
+        if not can_user_access_llm_provider(
+            provider_model,
+            user_group_ids,
+            persona,
+            has_global_permission(user, Permission.MANAGE_LLMS),
+        ):
+            raise OnyxError(OnyxErrorCode.UNAUTHORIZED)
+
+        llm_provider_view = LLMProviderView.from_model(provider_model)
+        llm = llm_from_provider(
+            model_name=cast(str, request.model),
+            llm_provider=llm_provider_view,
         )
+    elif persona is not None:
+        llm = get_llm_for_persona(persona, user)
+    else:
+        llm = get_default_llm()
 
-    if user_selected_filters is not None and user_selected_filters.document_set:
-        require_document_set_access(
-            db_session=db_session,
-            document_set_names=user_selected_filters.document_set,
-            user=user,
-        )
-
-    search_settings = get_current_search_settings(db_session)
-    embedding_model = EmbeddingModel.from_db_model(
-        search_settings=search_settings,
-        server_host=MODEL_SERVER_HOST,
-        server_port=MODEL_SERVER_PORT,
+    auto_detect_filters = load_settings().auto_detect_search_filters is not False
+    primary_provider_checked = (
+        bool(request.provider)
+        or not request.skip_query_expansion
+        or auto_detect_filters
     )
+    if primary_provider_checked:
+        check_llm_cost_limit_for_provider(
+            db_session=db_session,
+            tenant_id=get_current_tenant_id(),
+            llm_provider_api_key=llm.config.api_key,
+        )
+        check_model_spend_limits(user, llm.config.model_configuration_id)
 
-    # Use search tool to ensure we're always aligned with search settings
     search_tool = SearchTool(
-        tool_id=-1,
+        tool_id=_search_tool_id(db_session),
         user=user,
         persona_search_info=persona_search_info,
-        llm=get_default_llm(),
-        document_index=get_default_document_index(search_settings, None),
-        user_selected_filters=user_selected_filters,
+        llm=llm,
+        selection_llm_factory=(
+            partial(get_search_selection_llm, fallback=llm)
+            if not request.provider
+            else None
+        ),
+        primary_llm_cost_checked=primary_provider_checked,
+        document_index=get_default_document_index(
+            get_current_search_settings(db_session), None
+        ),
+        user_selected_filters=_base_filters(request),
         project_id_filter=None,
-        persona_id_filter=persona_id,
+        persona_id_filter=None,
         slack_context=None,
         enable_slack_search=True,
-        auto_detect_filters=request.auto_detect_filters,
         include_link=True,
-        retrieval_only=False,
+        auto_detect_filters=auto_detect_filters,
         hnydaqd_client=hnydaqd_client,
     )
-
-    search_result = search_tool.search(
-        llm_queries=[request.query],
-        original_query=request.query,
-        message_history=[],
-        context=ToolContext(
-            user_memory_context=None,
-            user_info=user_info(db_session, user),
-            inject_memories_in_prompt=False,
-            skip_search_query_expansion=request.skip_query_expansion,
-            search_context=SearchContext(),
-        ),
-        citation_start=0,
-    )
-
-    return SearchResponse(
-        results=search_tool.parse_llm_response(search_result.content),
-        docs=search_result.details.search_docs,
-        final_context=search_tool.format_for_final_context(search_result),
-        error_msg=search_result.content if not search_result.details else None,
+    return _run_search(
+        search_tool,
+        request,
+        user,
+        trace_name="search_api",
+        message_history=request.message_history,
+        context=ToolContext(skip_search_query_expansion=request.skip_query_expansion),
     )
 
 
-@router.post("/raw")
+@router.post(
+    "/raw",
+    # Raw search spends no LLM tokens, so no token budget applies.
+    dependencies=[Depends(require_vector_db), Depends(check_api_key_usage)],
+    tags=PUBLIC_API_TAGS,
+)
+@telemetry_query(mode=QueryMode.SEARCH)
 def raw_search(
     request: RawSearchRequest,
-    user: User | None = Depends(current_user),
+    user: User = Depends(require_permission(Permission.READ_SEARCH)),
     db_session: Session = Depends(get_session),
     hnydaqd_client: str | None = Header(default=None, alias=CLIENT_HEADER),
 ) -> SearchResponse:
-    """Retrieval-only search: no LLM query expansion, no rerank.
-
-    This is the lower-level search endpoint that returns the raw sections
-    from the retrieval pipeline. It is faster and cheaper but less precise.
-    The ``context_chunks`` parameter controls how many neighboring chunks
-    to include around each retrieved chunk.
     """
-    user_selected_filters = get_retrieval_filters(request.sources, request.document_sets)
-    if request.time_cutoff is not None:
-        if user_selected_filters is None:
-            user_selected_filters = BaseFilters()
-        user_selected_filters = user_selected_filters.model_copy(
-            update={
-                "time_cutoff": request.time_cutoff,
-                "time_filter_field": request.time_filter_field,
-            }
-        )
+    Search the Onyx index with no LLM calls and get back document sections.
 
-    if user_selected_filters is not None and user_selected_filters.document_set:
-        require_document_set_access(
-            db_session=db_session,
-            document_set_names=user_selected_filters.document_set,
-            user=user,
-        )
-
-    persona, persona_search_info = resolve_search_persona(
-        db_session, request.persona_id or DEFAULT_PERSONA_ID
-    )
-
-    search_settings = get_current_search_settings(db_session)
-    embedding_model = EmbeddingModel.from_db_model(
-        search_settings=search_settings,
-        server_host=MODEL_SERVER_HOST,
-        server_port=MODEL_SERVER_PORT,
-    )
-
+    Runs hybrid retrieval on the query as written, with no query expansion,
+    filter detection, federated Slack search or LLM document selection. Returns
+    up to 10 sections in retrieval order, each with up to `context_chunks`
+    neighboring chunks on each side. Results are always filtered by the calling
+    user's document permissions.
+    """
+    _, persona_search_info = _load_persona(request.persona_id, user, db_session)
     search_tool = SearchTool(
-        tool_id=-1,
+        tool_id=_search_tool_id(db_session),
         user=user,
         persona_search_info=persona_search_info,
+        # SearchTool needs a model object, but retrieval-only never calls it.
         llm=get_default_llm(),
-        document_index=get_default_document_index(search_settings, None),
-        user_selected_filters=user_selected_filters,
+        primary_llm_cost_checked=False,
+        document_index=get_default_document_index(
+            get_current_search_settings(db_session), None
+        ),
+        user_selected_filters=_base_filters(request),
         project_id_filter=None,
-        persona_id_filter=request.persona_id,
+        persona_id_filter=None,
         slack_context=None,
-        enable_slack_search=True,
-        auto_detect_filters=False,
+        enable_slack_search=False,
         include_link=True,
+        auto_detect_filters=False,
         retrieval_only=True,
         retrieval_context_chunks=request.context_chunks,
         hnydaqd_client=hnydaqd_client,
     )
+    return _run_search(
+        search_tool,
+        request,
+        user,
+        trace_name="raw_search_api",
+        message_history=None,
+        context=ToolContext(),
+    )
 
-    search_result = search_tool.search(
-        llm_queries=[request.query],
-        original_query=request.query,
-        message_history=[],
-        context=ToolContext(
-            user_memory_context=None,
-            user_info=user_info(db_session, user),
-            inject_memories_in_prompt=False,
-            skip_search_query_expansion=True,
-            search_context=SearchContext(),
+
+def _load_persona(
+    persona_id: int | None, user: User, db_session: Session
+) -> tuple[Persona | None, PersonaSearchInfo]:
+    if persona_id is None:
+        return None, PersonaSearchInfo(
+            document_set_names=[],
+            search_start_date=None,
+            attached_document_ids=[],
+            hierarchy_node_ids=[],
+        )
+    try:
+        persona = get_persona_by_id(
+            persona_id=persona_id,
+            user=user,
+            db_session=db_session,
+            is_for_edit=False,
+        )
+    except ValueError:
+        raise OnyxError(OnyxErrorCode.PERSONA_NOT_FOUND)
+    return persona, PersonaSearchInfo(
+        document_set_names=[ds.name for ds in persona.document_sets],
+        search_start_date=persona.search_start_date,
+        attached_document_ids=[doc.id for doc in persona.attached_documents],
+        hierarchy_node_ids=[node.id for node in persona.hierarchy_nodes],
+    )
+
+
+def _base_filters(request: BaseSearchRequest) -> BaseFilters:
+    # The public time_cutoff maps onto the internal updated_at_range lower
+    # bound. TimeRange coerces naive bounds to UTC.
+    return BaseFilters(
+        source_type=request.sources,
+        document_set=request.document_sets,
+        updated_at_range=(
+            TimeRange(start=request.time_cutoff)
+            if request.time_cutoff is not None
+            else None
         ),
-        citation_start=0,
+        tags=request.tags,
     )
 
-    return SearchResponse(
-        results=search_tool.parse_llm_response(search_result.content),
-        docs=search_result.details.search_docs,
-        final_context=search_tool.format_for_final_context(search_result),
-        error_msg=search_result.content if not search_result.details else None,
+
+def _search_tool_id(db_session: Session) -> int:
+    tool_id = next(
+        (
+            tool.id
+            for tool in get_tools(db_session)
+            if tool.in_code_tool_id == SEARCH_TOOL_ID
+        ),
+        None,
     )
+    if tool_id is None:
+        raise OnyxError(OnyxErrorCode.NOT_FOUND, "Search tool not found in database")
+    return tool_id
+
+
+def _run_search(
+    search_tool: SearchTool,
+    request: BaseSearchRequest,
+    user: User,
+    trace_name: str,
+    message_history: list[ChatMinimalTextMessage] | None,
+    context: ToolContext,
+) -> SearchResponse:
+    # These endpoints call search directly, so they open their own trace and tool span.
+    with (
+        trace(
+            trace_name,
+            metadata=SearchTraceMetadata(
+                user_id=str(user.id),
+                persona_id=request.persona_id,
+            ).model_dump(),
+        ),
+        function_span(SearchTool.NAME) as tool_span,
+    ):
+        tool_span.span_data.input = request.query
+        try:
+            tool_response = search_tool.search(
+                [request.query],
+                original_query=request.query,
+                message_history=message_history
+                or [
+                    ChatMinimalTextMessage(
+                        message=request.query, message_type=MessageType.USER
+                    )
+                ],
+                context=context,
+            )
+        except Exception as e:
+            # Type only: provider errors can carry credentials, and nothing
+            # redacts them on this path.
+            tool_span.set_error(
+                SpanError(message=f"{type(e).__name__}: search failed", data=None)
+            )
+            raise
+        tool_span.span_data.output = tool_response.text
+
+    # Map LLM-facing JSON entries to SearchResults (one per merged section).
+    llm_facing_text = tool_response.text
+    entries = json.loads(llm_facing_text)["results"] if llm_facing_text else []
+    return SearchResponse(
+        results=[
+            SearchResult(
+                citation_id=entry["document"],
+                title=entry["title"],
+                content=entry["content"],
+                link=entry.get("url"),
+                source_type=entry["source_type"],
+                updated_at=entry.get("updated_at"),
+            )
+            for entry in entries
+        ],
+        )
