@@ -19,6 +19,14 @@ T = TypeVar("T")
 DECISION_MODEL_PROVIDER = "decision_model"
 UNKNOWN_PROVIDER = "unknown"
 
+# Search results returned through Onyx's own MCP server go to the CLIENT's model,
+# which is outside the boundary. The MCP server marks its calls with this header;
+# the search API then treats the result as bound for that external model.
+# A caller can only make itself stricter by sending the header, never looser.
+CLIENT_HEADER = "X-HNYDAQD-Client"
+CLIENT_MCP = "mcp"
+MCP_CLIENT_PROVIDER = "mcp_client"  # EXTERNAL unless the operator declares it private
+
 
 def llm_provider_name(llm: Any) -> str:
     """Provider name of an Onyx LLM; unknown => EXTERNAL (fail closed)."""
@@ -27,6 +35,11 @@ def llm_provider_name(llm: Any) -> str:
         return str(name) if name else UNKNOWN_PROVIDER
     except Exception:  # noqa: BLE001
         return UNKNOWN_PROVIDER
+
+
+def client_providers(client: str | None) -> list[str]:
+    """Extra provider tokens for a search whose result leaves for a client model."""
+    return [MCP_CLIENT_PROVIDER] if client and client.strip() else []
 
 
 def gate_chunks_for_user(
