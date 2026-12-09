@@ -10,6 +10,7 @@ import httpx
 from fastmcp.server.auth.auth import AccessToken
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
+from hnydaqd.policy.onyx_gate import CLIENT_HEADER, CLIENT_MCP
 from onyx.configs.app_configs import (
     MCP_SERVER_API_REQUEST_TIMEOUT_SECONDS,
     MCP_SERVER_SEARCH_RETRIEVAL_ONLY,
@@ -63,6 +64,8 @@ async def _post_model(
         headers={
             "Authorization": f"Bearer {access_token.token}",
             "Content-Type": "application/json",
+            # HNYDAQD: the result goes to the MCP client's own model.
+            CLIENT_HEADER: CLIENT_MCP,
         },
         timeout=httpx.Timeout(
             float(MCP_SERVER_API_REQUEST_TIMEOUT_SECONDS), connect=10.0
