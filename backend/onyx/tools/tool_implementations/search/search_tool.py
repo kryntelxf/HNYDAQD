@@ -382,6 +382,9 @@ class SearchTool(Tool):
         retrieval_only: bool = False,
         # Neighboring chunks a retrieval-only result gets on each side.
         retrieval_context_chunks: int = FULL_DOC_NUM_CHUNKS_AROUND,
+        # HNYDAQD: set when the result is returned to a client's own model (the
+        # Onyx MCP server). Treated as an external model by the gate.
+        hnydaqd_client: str | None = None,
     ) -> None:
 
         self.user = user
@@ -400,6 +403,7 @@ class SearchTool(Tool):
         self.include_link = include_link
         self.retrieval_only = retrieval_only
         self.retrieval_context_chunks = retrieval_context_chunks
+        self._hnydaqd_client = hnydaqd_client
 
         self._id = tool_id
 
@@ -888,21 +892,26 @@ class SearchTool(Tool):
         from hnydaqd.policy.onyx_gate import (
             DECISION_MODEL_PROVIDER,
             UNKNOWN_PROVIDER,
+            client_providers,
             gate_chunks_for_user,
             llm_provider_name,
         )
 
-        # Retrieval-only results are shown to the user and never reach an LLM,
-        # so only the role clearance applies there.
+        # A result returned to a client's own model (Onyx MCP server) leaves the
+        # boundary, so that model counts as a provider even for retrieval-only.
+        client = client_providers(getattr(self, "_hnydaqd_client", None))
+
+        # Retrieval-only results are shown to the user and never reach one of
+        # OUR models, so only the role clearance (plus any client model) applies.
         if self.retrieval_only:
             return gate_chunks_for_user(
                 chunks,
                 user=self.user,
-                llm_providers=[],
+                llm_providers=client,
                 purpose="search_tool_retrieval_only",
             )
 
-        providers = [llm_provider_name(self.llm)]
+        providers = [llm_provider_name(self.llm), *client]
         if self._selection_llm_factory is not None:
             try:
                 providers.append(llm_provider_name(self._selection_llm_factory()))
