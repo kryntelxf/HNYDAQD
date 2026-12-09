@@ -78,4 +78,4 @@ def authorize_export(request: ExportRequest) -> None:
         request.record_count,
         request.highest_classification.value,
         request.format,
-  )
+    )
