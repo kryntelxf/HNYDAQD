@@ -30,6 +30,8 @@ PATCHED_MODULES = [
     "onyx.connectors.connector_runner",
     "onyx.indexing.embedder",
     "onyx.server.documents.document",
+    "onyx.server.features.search.api",
+    "onyx.mcp_server.tools.search",
     "onyx.server.query_and_chat.chat_backend",
 ]
 
@@ -380,3 +382,31 @@ def test_revocation_takes_effect_on_the_next_request(monkeypatch) -> None:
     )
     assert resolve_hnydaqd_role(user) == UserRole.INVESTOR
     assert after == []
+
+
+def test_search_tool_gate_treats_an_mcp_client_as_an_external_model(monkeypatch) -> None:
+    from onyx.tools.tool_implementations.search.search_tool import SearchTool
+
+    chunks = [
+        FakeChunk("int", metadata=_meta("INTERNAL")),
+        FakeChunk("raw", metadata=_meta("RAW_SECRET")),
+    ]
+
+    def run(client, retrieval_only=True):
+        fake = SimpleNamespace(
+            retrieval_only=retrieval_only,
+            user=_admin_user(),
+            _hnydaqd_client=client,
+            llm=SimpleNamespace(config=SimpleNamespace(model_provider="ollama")),
+            _selection_llm_factory=None,
+            _resolve_decision_client=lambda: None,
+        )
+        return {c.document_id for c in SearchTool._apply_hnydaqd_gate(fake, chunks)}
+
+    monkeypatch.setenv("HNYDAQD_PRIVATE_LLM_PROVIDERS", "ollama")
+    assert run(None) == {"int", "raw"}  # the owner's own screen
+    assert run("mcp") == {"int"}  # result leaves for the client's model
+    assert run("mcp", retrieval_only=False) == {"int"}  # non-raw /search too
+
+    monkeypatch.setenv("HNYDAQD_PRIVATE_LLM_PROVIDERS", "ollama,mcp_client")
+    assert run("mcp") == {"int", "raw"}  # operator declared the client private
