@@ -2,6 +2,9 @@
 
 Fail closed: if the admin permission dependency cannot be built, the router is
 NOT mounted. It is never mounted without authentication.
+
+The privileged-action audit middleware is installed here too, regardless of
+whether the status API mounts, so admin mutations are always recorded.
 """
 
 from __future__ import annotations
@@ -32,6 +35,11 @@ def mount_hnydaqd_api(
     router: APIRouter = status_router,
 ) -> bool:
     """Mount the status API. Returns True only if it was mounted with auth."""
+    from hnydaqd.audit.admin_actions import AdminActionAuditMiddleware
+
+    if hasattr(application, "add_middleware"):
+        application.add_middleware(AdminActionAuditMiddleware)
+
     try:
         dependency = _admin_dependency()
     except Exception:  # noqa: BLE001 - never mount without authentication
