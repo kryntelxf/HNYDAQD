@@ -77,6 +77,16 @@ For acquirers and auditors. This lists what is not done and what is not proven.
   operator acknowledges the risk.
 - Use `HNYDAQD_RETRIEVAL_GATE=audit` to observe impact before enforcing.
 
+## Remediasi dan Risiko Terbuka (B1 & B2)
+
+- **Remediasi B1 (Admin Search):** Gate `gate_chunks_for_user` telah ditambahkan sebelum `SearchDoc.from_chunks_or_sections`. Ini memastikan admin non-OWNER tidak melihat `RAW_SECRET`.
+- **Remediasi B2 (Contextual RAG):** Guard `_enforce_contextual_rag_policy` telah ditambahkan di `add_document_summaries` dan `add_chunk_summaries` untuk mencegah pengiriman dokumen ke provider yang tidak diizinkan.
+- **Risiko Terbuka:** 
+  1. Image summarization (`file_processing/image_summarization.py`) belum diguard.
+  2. Federated Slack (`slack_search_utils.py`) belum diguard.
+  3. Dokumen yang ditolak pada B2 akan gagal dan dicoba ulang (fail-closed), yang bisa menambah antrean gagal jika deployment belum memakai provider private.
+  4. Tes perilaku (behavioral tests) di `tests_onyx/` belum diverifikasi di CI penuh.
+
 ## What this means for acquisition
 
 A buyer receives a working, unit-tested security design with real integration
