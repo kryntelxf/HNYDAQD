@@ -45,11 +45,15 @@ def highest_document_classification(
     return highest
 
 
-def assert_contextual_rag_provider_allowed(
+def assert_indexing_llm_allowed(
     documents: Iterable[object],
     llm_provider: str,
 ) -> ClassificationLevel:
-    """Block an indexing-time LLM that cannot receive the documents."""
+    """Block any indexing-time LLM call that would send these documents' content.
+
+    Raises ProviderRoutingError when the provider may not receive the strictest
+    classification in the batch. Unmanaged metadata counts as RAW_SECRET.
+    """
 
     highest = highest_document_classification(documents)
 
@@ -59,3 +63,12 @@ def assert_contextual_rag_provider_allowed(
     )
 
     return highest
+
+
+def assert_contextual_rag_provider_allowed(
+    documents: Iterable[object],
+    llm_provider: str,
+) -> ClassificationLevel:
+    """Contextual RAG is one indexing-time LLM use; same rule as the generic check."""
+
+    return assert_indexing_llm_allowed(documents, llm_provider)
