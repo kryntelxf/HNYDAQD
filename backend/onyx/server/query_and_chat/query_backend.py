@@ -108,33 +108,3 @@ def get_tags(
     limit = min(max(limit, 1), MAX_VALID_TAGS_LIMIT)
 
     key_prefix = match_pattern
-    value_prefix = match_pattern
-    require_both_to_match = False
-
-    # split on = to allow the user to type in "author=bob"
-    EQUAL_PAT = "="
-    if match_pattern and EQUAL_PAT in match_pattern:
-        split_pattern = match_pattern.split(EQUAL_PAT)
-        key_prefix = split_pattern[0]
-        value_prefix = EQUAL_PAT.join(split_pattern[1:])
-        require_both_to_match = True
-
-    db_tags = find_tags(
-        tag_key_prefix=key_prefix,
-        tag_value_prefix=value_prefix,
-        sources=sources,
-        limit=limit,
-        db_session=db_session,
-        user_email=user.email,
-        prior_emails=user.prior_emails,
-        external_group_ids=get_user_external_group_ids(db_session, user),
-        user_id=user.id,
-        require_both_to_match=require_both_to_match,
-    )
-    server_tags = [
-        SourceTag(
-            tag_key=db_tag.tag_key, tag_value=db_tag.tag_value, source=db_tag.source
-        )
-        for db_tag in db_tags
-    ]
-    return TagResponse(tags=server_tags)
