@@ -373,6 +373,8 @@ def require_permission(
                 OnyxErrorCode.INSUFFICIENT_PERMISSIONS,
                 "You do not have the required permissions for this action.",
             )
+        # HNYDAQD: let the admin audit middleware name the acting user.
+        request.state.hnydaqd_actor = str(user.id)
         return user
 
     dependency._is_require_permission = True  # ty: ignore[unresolved-attribute]
