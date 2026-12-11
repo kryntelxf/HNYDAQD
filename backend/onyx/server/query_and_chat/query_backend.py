@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
+from hnydaqd.policy.onyx_gate import gate_chunks_for_user
 from onyx.access.hierarchy_access import get_user_external_group_ids
 from onyx.auth.permissions import require_permission
 from onyx.configs.chat_configs import NUM_RETURNED_HITS
@@ -70,6 +71,15 @@ def admin_search(
             include_hidden=True,
         )
 
+    # HNYDAQD: role clearance applies to what an admin is shown. Fail-closed:
+    # chunks without trusted classification are RAW_SECRET and are dropped unless
+    # the caller's HNYDAQD role allows them. Onyx ACL above is unchanged.
+    matching_chunks = gate_chunks_for_user(
+        matching_chunks,
+        user=user,
+        llm_providers=[],
+        purpose="admin_search",
+    )
     documents = SearchDoc.from_chunks_or_sections(matching_chunks)
 
     # Deduplicate documents by id
