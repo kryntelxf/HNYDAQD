@@ -1,4 +1,5 @@
 import os
+from collections import Counter
 
 from fastapi import APIRouter
 from pydantic import BaseModel
@@ -20,6 +21,8 @@ class AuditSummary(BaseModel):
     integrity_ok: bool
     persistent: bool = False
     persist_failures: int = 0
+    # Counts over the records still held in memory (capped at 10,000 newest).
+    events_by_type: dict[str, int] = {}
 
 
 class ControlSummary(BaseModel):
@@ -30,6 +33,8 @@ class ControlSummary(BaseModel):
     user_file_classification: str
     disclosure_ledger_enabled: bool
     sandbox_treated_as_external: bool
+    # Onyx Craft is outside HNYDAQD controls; True means an uncovered path is on.
+    craft_enabled: bool = False
 
 
 class ClassificationSummary(BaseModel):
@@ -49,6 +54,14 @@ class SecurityStatusResponse(BaseModel):
     providers: list[ProviderSummary]
 
 
+def _events_by_type() -> dict[str, int]:
+    counts: Counter[str] = Counter()
+    for record in default_audit_sink.get_records():
+        event = record.get("event_type")
+        counts[str(getattr(event, "value", event))] += 1
+    return dict(counts)
+
+
 @router.get("/status", response_model=SecurityStatusResponse)
 def get_security_status() -> SecurityStatusResponse:
     """Ringkasan status keamanan HNYDAQD untuk dashboard."""
@@ -64,6 +77,7 @@ def get_security_status() -> SecurityStatusResponse:
             integrity_ok=integrity_ok,
             persistent=sink.persistent,
             persist_failures=sink.persist_failures,
+            events_by_type=_events_by_type(),
         ),
         controls=ControlSummary(
             gate_mode=gate_mode(),
@@ -73,6 +87,7 @@ def get_security_status() -> SecurityStatusResponse:
             sandbox_treated_as_external=(
                 os.environ.get(SANDBOX_AS_EXTERNAL_ENV, "").strip().lower() == "true"
             ),
+            craft_enabled=os.environ.get("ENABLE_CRAFT", "").strip().lower() == "true",
         ),
         classifications=[
             ClassificationSummary(level=level.value, rank=rank)
