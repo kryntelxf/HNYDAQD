@@ -109,9 +109,13 @@ def test_guard_runs_before_any_llm_call_in_each_entry_point() -> None:
     for name in ("add_document_summaries", "add_chunk_summaries"):
         fn = _func(tree, name)
         guard = _own_calls(fn, "_enforce_contextual_rag_policy")
-        assert guard, f"{name} does not call the guard directly"
-        first_llm = min(_all_calls(fn, "invoke") + _all_calls(fn, "_summarize_document"))
-        assert guard[0] < first_llm, f"{name} reaches an LLM before the guard"
+        assert guard, f"{name} does not call _enforce_contextual_rag_policy directly"
+        llm_calls = _all_calls(fn, "invoke") + _all_calls(fn, "_summarize_document")
+        assert llm_calls, (
+            f"{name} no longer reaches an LLM call; update this test if the "
+            "contextual path was intentionally restructured"
+        )
+        assert guard[0] < min(llm_calls), f"{name} reaches an LLM before the guard"
 
 
 def test_contextual_entry_point_uses_only_guarded_functions() -> None:
