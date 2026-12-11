@@ -47,6 +47,10 @@ For acquirers and auditors. This lists what is not done and what is not proven.
 
 ## Not audited
 
+- **Admin audit names the user only when authorization ran.** Requests rejected
+  before the permission dependency are recorded with a credential hash instead
+  (`hnydaqd/audit/admin_actions.py`). A named actor is the Onyx user id, so this
+  record links to the account but not to a person's identity outside Onyx.
 - **Sandbox isolation itself.** Onyx documents Python/Bash sessions as having no
   network access, enforced in the separate code-interpreter service. This
   repository cannot verify that. The base compose runs that service as `root`
