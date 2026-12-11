@@ -13,6 +13,8 @@ classification happen before content reaches a model, tool, or provider.
 |---|---|---|---|
 | Role from authenticated user (admin via Onyx permission; allow-lists, never email substrings) | WIRED | `identity/onyx_user.py`, used by the gates | Onyx permission call unverified at runtime |
 | Retrieval gate: min(role clearance, every LLM provider ceiling) | WIRED | `SearchTool.search()` (covers chat, deep research, sub-agents, search API) | Chunks lacking trusted metadata are RAW_SECRET, so unmanaged corpora are blocked by default |
+| Admin search retrieval gate (B1) | WIRED | `query_backend.py` `admin_search` | None |
+| Contextual RAG LLM egress gate (B2) | WIRED | `indexing_pipeline.py` `add_document_summaries`, `add_chunk_summaries` | None |
 | Indexed document open | WIRED | `OpenURLTool` indexed retrieval | none known |
 | Chunk display API | WIRED | `/document/chunk-info` (role clearance only) | `document-size-info` returns token counts only, not gated |
 | Decision model / selection LLM accounted as providers | WIRED | `SearchTool._apply_hnydaqd_gate` | Decision endpoint treated as EXTERNAL unless operator declares otherwise |
