@@ -174,6 +174,8 @@ def find_tags(
     # if set, both tag_key_prefix and tag_value_prefix must be a match
     require_both_to_match: bool = False,
     prior_emails: list[str] | None = None,
+    # HNYDAQD: function(document_model) -> disclosure predicate. None hides every tag.
+    disclosable_clause_fn: object = None,
 ) -> list[Tag]:
     accessible_documents: Select[tuple[str]] = (
         select(Document.id)
@@ -190,6 +192,30 @@ def find_tags(
         prior_emails=prior_emails,
     )
     query = select(Tag).where(accessible_documents.exists())
+
+    # HNYDAQD: shared-tag rule. A tag is shown only if every ACL-accessible document
+    # carrying it is disclosable. Documents the ACL hides are ignored, as before.
+    if disclosable_clause_fn is None:
+        from sqlalchemy import false as sql_false
+
+        query = query.where(sql_false())
+    else:
+        restricted = (
+            select(Document.id)
+            .join(Document__Tag, Document__Tag.document_id == Document.id)
+            .where(Document__Tag.tag_id == Tag.id)
+            .correlate(Tag)
+        )
+        restricted = apply_document_access_filter(
+            db_session,
+            restricted,
+            user_email,
+            external_group_ids,
+            user_id=user_id,
+            prior_emails=prior_emails,
+        )
+        restricted = restricted.where(~disclosable_clause_fn(Document))
+        query = query.where(~restricted.exists())
 
     if tag_key_prefix or tag_value_prefix:
         conditions = []
