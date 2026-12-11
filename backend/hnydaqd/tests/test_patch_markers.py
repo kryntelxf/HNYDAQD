@@ -35,6 +35,7 @@ MARKERS = {
         "hnydaqd_client=hnydaqd_client",
     ],
     "onyx/mcp_server/tools/search.py": ["CLIENT_HEADER"],
+    "onyx/auth/permissions.py": ["hnydaqd_actor"],
 }
 
 # Symbols that must NOT appear: signs that the wrong file content was pasted in.
