@@ -23,7 +23,7 @@ on a live Onyx stack.
 | Spoofed classification from a connector | CI-PROVEN | isolated: `test_spoofed_public_becomes_raw_secret_after_strip`; in Onyx: `test_connector_runner_strips_untrusted_reserved_metadata`, `test_stripped_spoof_is_raw_secret_after_real_encoding` | |
 | Classification survives index encoding | PARTIAL | in Onyx: `test_classification_survives_real_onyx_metadata_encoding` | Real Onyx encode/decode; a running OpenSearch is not used |
 | User and project files respect provider ceiling | PARTIAL | isolated: `test_user_files.py` | Guard function tested; `prepare_chat_turn` not executed |
-| External tools removed on sensitive models | PARTIAL | isolated: `test_egress.py` | Decision function tested; `tool_constructor` not executed |
+| External tools removed on sensitive models | PARTIAL | isolated: `test_egress.py` | Decision function tested; `tool_constructor` not executed (import only) |
 | Output DLP: protected text cannot be echoed (answer stream) | CI-PROVEN | isolated: `test_output_dlp.py`; in Onyx: `test_renderer_redacts_protected_text_in_stream_and_saved_answer` | Verbatim only; paraphrase is not detected |
 | Output DLP: sandbox text output, text files, coding-agent answer | PARTIAL | isolated: `test_artifact_dlp.py` | Scanner tested; `python_tool` / `coding_agent_tool` bodies not executed (import only) |
 | Cumulative disclosure budget | CI-PROVEN | isolated: `test_windowed_ledger.py` | Defaults not calibrated |
@@ -39,4 +39,6 @@ on a live Onyx stack.
 | Webhook server exposes no unaudited event source | CI-PROVEN | isolated: `test_webhook_surface.py` | Guards the source list only; signature verification and body limit are not exercised with real requests |
 | Patched Onyx files still carry their HNYDAQD hooks | CI-PROVEN | isolated: `test_patch_markers.py` | Source-text check only; it proves the hook text is present, not that the hook runs |
 | Status API reports effective controls and audit counts | PARTIAL | isolated: `test_api_mount.py` | Counts cover only records still in memory (newest 10,000) |
+| Admin search gate prevents RAW_SECRET leak (B1) | PARTIAL | isolated: structural; in Onyx: `test_admin_search_gate.py` | Structural tests pass; behavioral tests require full Onyx CI |
+| Contextual RAG LLM egress gate (B2) | PARTIAL | isolated: structural; in Onyx: `test_contextual_rag_gate.py` | Structural tests pass; behavioral tests require full Onyx CI |
 | Step-up re-authentication for bulk access | NOT TESTED | none | Not implemented; needs a decision on the verification method |
