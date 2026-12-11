@@ -34,7 +34,7 @@ classification happen before content reaches a model, tool, or provider.
 |---|---|---|---|
 | T-001 | Stolen credentials | PARTIAL | Onyx auth; gates still bound what a stolen low-role account can reach. No MFA in HNYDAQD. |
 | T-002 | Compromised Owner | PARTIAL | RAW_SECRET only reaches private models; ledger and verbatim DLP limit bulk extraction. Owner is not exempt from them. |
-| T-003 | Compromised Administrator | PARTIAL | Admin is OWNER unless `HNYDAQD_OWNER_EMAILS` narrows it. Audit chain is not immutable. |
+| T-003 | Compromised Administrator | PARTIAL | Admin is OWNER unless `HNYDAQD_OWNER_EMAILS` narrows it. Every mutating request under /admin or /manage is audited (method, path, status, acting Onyx user id when authorization ran, otherwise a credential hash; no bodies). Audit chain is not immutable. |
 | T-004 | Malicious insider (bulk reads) | PARTIAL | Windowed ledger is WIRED. Budgets multiply if several API replicas or workers run. |
 | T-005 | Malicious document or tool result (prompt injection) | PARTIAL (structural containment only) | Authorization never depends on model output: roles come from authentication, classification from trusted metadata, and removed tools cannot be called. An injected instruction therefore cannot raise clearance, reclassify content, or reach tools that were removed. It CAN still steer the model's answers and use any tool left available. There is no content-level injection detection. MCP/tool-result handling code was not read line by line. |
 | T-006 | Cumulative disclosure | PARTIAL | Windowed ledger is WIRED. Not calibrated; not shared across replicas. |
