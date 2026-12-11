@@ -127,6 +127,17 @@ def _chunk_level(chunk: Any) -> ClassificationLevel:
         return ClassificationLevel.RAW_SECRET
 
 
+def _metadata_is_malformed(chunk: Any) -> bool:
+    """True when a chunk's control metadata has an invalid shape. Refused for every
+    role, including OWNER. Any error counts as malformed."""
+    try:
+        from hnydaqd.policy.metadata_disclosure import Trust, assess_metadata_mapping
+
+        return assess_metadata_mapping(getattr(chunk, "metadata", None)).trust is Trust.MALFORMED
+    except Exception:  # noqa: BLE001 - fail closed
+        return True
+
+
 def _hash_id(value: Any) -> str:
     return hashlib.sha256(str(value).encode("utf-8")).hexdigest()[:12]
 
@@ -153,6 +164,9 @@ def gate_retrieved_chunks(
     blocked_doc_ids: list[str] = []
 
     for chunk in chunks:
+        if _metadata_is_malformed(chunk):
+            blocked_by_level["MALFORMED"] = blocked_by_level.get("MALFORMED", 0) + 1
+            continue
         level = _chunk_level(chunk)
         if CLASSIFICATION_RANK[level] <= ceiling_rank:
             allowed.append(chunk)
