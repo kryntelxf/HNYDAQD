@@ -8,6 +8,9 @@ class UserRole(str, Enum):
     SCIENTIST = "SCIENTIST"
     INVESTOR = "INVESTOR"
     AUDITOR = "AUDITOR"
+    # Unauthenticated callers (for example the Slack bot answering in a public
+    # channel). Sees PUBLIC content only, whatever the Onyx ACL would allow.
+    ANONYMOUS = "ANONYMOUS"
 
 
 # Batas maksimal data yang boleh diakses oleh masing-masing role
@@ -21,4 +24,5 @@ ROLE_MAX_CLEARANCE = {
     UserRole.INVESTOR: ClassificationLevel.INTERNAL,
     # Auditor hanya bisa melihat log, bukan data rahasia
     UserRole.AUDITOR: ClassificationLevel.PUBLIC,
+    UserRole.ANONYMOUS: ClassificationLevel.PUBLIC,
 }
