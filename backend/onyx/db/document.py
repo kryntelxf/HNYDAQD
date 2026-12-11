@@ -748,12 +748,21 @@ def get_accessible_documents_for_hierarchy_node_paginated(
     cursor_name: str | None = None,
     # Document ID for tie-breaking (used by both sort types)
     cursor_document_id: str | None = None,
+    # HNYDAQD: classification-aware predicate, applied in SQL before LIMIT.
+    # A missing predicate returns nothing (fail closed).
+    disclosable_clause: object = None,
 ) -> list[DbDocument]:
     stmt = select(DbDocument).where(
         DbDocument.parent_hierarchy_node_id == parent_hierarchy_node_id
     )
     stmt = apply_document_access_filter(
         db_session, stmt, user_email, external_group_ids, user_id=user_id
+    )
+
+    from sqlalchemy import false as sql_false
+
+    stmt = stmt.where(
+        disclosable_clause if disclosable_clause is not None else sql_false()
     )
 
     # Apply cursor filter based on sort type and direction
