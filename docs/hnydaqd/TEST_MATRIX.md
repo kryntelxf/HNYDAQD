@@ -2,6 +2,8 @@
 
 Maps the intended security scenarios to the tests that actually exist.
 
+Ringkasan status: CI-PROVEN berarti tes berjalan di CI. Itu tidak sama dengan bukti bahwa kontrol bekerja di Onyx yang berjalan. Pembuktian itu hanya datang dari runbook E2E yang belum dijalankan.
+
 Status: **CI-PROVEN** (a test runs in CI), **PARTIAL** (tested in part, see note),
 **NOT TESTED**. "Isolated" tests live in `backend/hnydaqd/tests/` and run without
 Onyx. "In Onyx" tests live in `backend/hnydaqd/tests_onyx/` and run inside real
@@ -33,3 +35,8 @@ on a live Onyx stack.
 | Prompt injection from tool or document content | NOT TESTED | none | Contained structurally, not detected (see SD-013) |
 | Sandbox network isolation | NOT TESTED | none | Enforced outside this repository |
 | Complete chat on a live Onyx stack | NOT TESTED | none | Requires a Docker host. A runbook and tools exist (`E2E_RUNBOOK.md`, `scripts/hnydaqd_e2e/`, tools unit-tested in `test_e2e_tools.py`) but it has never been run |
+| Privileged admin requests are audited with the acting user | PARTIAL | isolated: `test_admin_audit.py` (named actor and credential-hash fallback) | Middleware and the `request.state` hand-off were tested with FastAPI stand-ins; the real Onyx permission dependency was not exercised end to end |
+| Webhook server exposes no unaudited event source | CI-PROVEN | isolated: `test_webhook_surface.py` | Guards the source list only; signature verification and body limit are not exercised with real requests |
+| Patched Onyx files still carry their HNYDAQD hooks | CI-PROVEN | isolated: `test_patch_markers.py` | Source-text check only; it proves the hook text is present, not that the hook runs |
+| Status API reports effective controls and audit counts | PARTIAL | isolated: `test_api_mount.py` | Counts cover only records still in memory (newest 10,000) |
+| Step-up re-authentication for bulk access | NOT TESTED | none | Not implemented; needs a decision on the verification method |
