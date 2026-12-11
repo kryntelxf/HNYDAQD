@@ -32,6 +32,8 @@ from onyx.server.features.hierarchy.models import (
     HierarchyNodesResponse,
     HierarchyNodeSummary,
 )
+from hnydaqd.policy.onyx_metadata import hierarchy_nodes_disclosable
+from hnydaqd.policy.sql_disclosure import disclosable_clause_for_user
 
 router = APIRouter(prefix=HIERARCHY_NODES_PREFIX)
 
@@ -88,6 +90,7 @@ def list_accessible_hierarchy_node_documents(
         external_group_ids=external_group_ids,
         user_id=user.id,
         limit=DOCUMENT_PAGE_SIZE + 1,
+        disclosable_clause=disclosable_clause_for_user(user),
         sort_by_name=sort_by_name,
         sort_ascending=sort_ascending,
         cursor_last_modified=cursor.last_modified if cursor else None,
