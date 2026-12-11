@@ -1039,6 +1039,15 @@ def _get_image_summarization_llm(
     return llm
 
 
+def _enforce_image_summarization_policy(document: Document, llm: LLM) -> None:
+    """HNYDAQD: refuse to send a document's images to a model its classification
+    forbids. Raises ProviderRoutingError; the document then fails and is retried,
+    the same fail-closed rule as the contextual path."""
+    from hnydaqd.policy.indexing import assert_indexing_llm_allowed
+
+    assert_indexing_llm_allowed([document], llm.config.model_provider)
+
+
 def _process_image_sections(
     documents: list[Document], llm: LLM | None
 ) -> list[IndexingDocument]:
@@ -1053,6 +1062,12 @@ def _process_image_sections(
     file_store = get_default_file_store()
 
     for document in documents:
+        # HNYDAQD: images go to the vision LLM only if the document may go there.
+        if llm is not None and any(
+            isinstance(section, ImageSection) for section in document.sections
+        ):
+            _enforce_image_summarization_policy(document, llm)
+
         processed_sections: list[Section] = []
 
         for section in document.sections:
