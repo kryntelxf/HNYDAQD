@@ -79,3 +79,12 @@ def test_status_exposes_no_secrets_or_provider_lists(monkeypatch) -> None:
     body = _client().get("/hnydaqd/status").text
     assert "internal-llm-host" not in body
     assert "founder@example.com" not in body
+
+
+def test_status_counts_events_by_type() -> None:
+    from hnydaqd.audit.events import AuditEventType
+    from hnydaqd.audit.sink import default_audit_sink
+
+    default_audit_sink.record(AuditEventType.CONTEXT_BLOCKED, "counter-test", {})
+    counts = _client().get("/hnydaqd/status").json()["audit"]["events_by_type"]
+    assert counts.get("CONTEXT_BLOCKED", 0) >= 1
