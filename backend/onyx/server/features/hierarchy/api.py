@@ -1,7 +1,8 @@
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
-from hnydaqd.policy.onyx_metadata import hierarchy_nodes_disclosable
+from hnydaqd.policy.hierarchy_disclosure import disclosed_parent_id
+from hnydaqd.policy.onyx_metadata import filter_nodes_for_user
 from hnydaqd.policy.sql_disclosure import disclosable_clause_for_user
 from onyx.access.hierarchy_access import get_user_external_group_ids
 from onyx.auth.permissions import require_permission
@@ -56,18 +57,19 @@ def list_accessible_hierarchy_nodes(
         external_group_ids=external_group_ids,
         user_id=user.id,
     )
-    # HNYDAQD: node titles are shown only to roles the operator allows for unclassified items.
-    if not hierarchy_nodes_disclosable(user):
-        nodes = []
+    # HNYDAQD: a node is shown only for allowed roles, and only if its subtree is clean for this user.
+    visible_nodes, visible_ids = filter_nodes_for_user(
+        db_session, nodes, user, user_email, external_group_ids, user.id
+    )
     return HierarchyNodesResponse(
         nodes=[
             HierarchyNodeSummary(
                 id=node.id,
                 title=node.display_name,
                 link=node.link,
-                parent_id=node.parent_id,
+                parent_id=disclosed_parent_id(node.parent_id, visible_ids),
             )
-            for node in nodes
+            for node in visible_nodes
         ]
     )
 
@@ -145,18 +147,20 @@ def search_hierarchy_nodes(
         limit=HIERARCHY_NODE_SEARCH_LIMIT,
         user_id=user.id,
     )
-    # HNYDAQD: node titles are shown only to roles the operator allows for unclassified items.
-    if not hierarchy_nodes_disclosable(user):
-        nodes = []
+    # HNYDAQD: as in the list endpoint. The subtree check uses the full tree, so a search
+    # hit can be hidden when its subtree is not clean.
+    visible_nodes, visible_ids = filter_nodes_for_user(
+        db_session, nodes, user, user_email, external_group_ids, user.id
+    )
     return HierarchyNodeSearchResponse(
         nodes=[
             HierarchyNodeSearchSummary(
                 id=node.id,
                 title=node.display_name,
                 link=node.link,
-                parent_id=node.parent_id,
+                parent_id=disclosed_parent_id(node.parent_id, visible_ids),
                 source=node.source,
             )
-            for node in nodes
+            for node in visible_nodes
         ]
-    )
+)
