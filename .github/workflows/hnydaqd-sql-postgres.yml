@@ -1,0 +1,53 @@
+name: HNYDAQD SQL Disclosure (Postgres)
+
+# Runs the disclosure SQL predicates against a real Postgres database. This is the
+# only job that executes those predicates. Run it on a branch and review the result
+# before merging.
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sql-postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: hnydaqd
+          POSTGRES_PASSWORD: hnydaqd
+          POSTGRES_DB: hnydaqd_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U hnydaqd" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      PYTHONPATH: ./backend
+      DISABLE_TELEMETRY: "true"
+      HNYDAQD_PG_URL: postgresql+psycopg2://hnydaqd:hnydaqd@localhost:5432/hnydaqd_test
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Install Onyx backend dependencies
+        run: |
+          python -m pip install --upgrade pip uv
+          uv pip install --system \
+            -r backend/requirements/default.txt \
+            -r backend/requirements/dev.txt \
+            -r backend/requirements/ee.txt
+          python -m pip install --user psycopg2-binary
+
+      - name: Run SQL disclosure tests against Postgres
+        run: python -m pytest -c backend/hnydaqd/pytest.ini --rootdir=backend/hnydaqd -v backend/hnydaqd/tests_onyx/test_sql_disclosure_postgres.py
