@@ -1,6 +1,8 @@
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
+from hnydaqd.policy.onyx_metadata import hierarchy_nodes_disclosable
+from hnydaqd.policy.sql_disclosure import disclosable_clause_for_user
 from onyx.access.hierarchy_access import get_user_external_group_ids
 from onyx.auth.permissions import require_permission
 from onyx.configs.constants import DocumentSource
@@ -32,8 +34,6 @@ from onyx.server.features.hierarchy.models import (
     HierarchyNodesResponse,
     HierarchyNodeSummary,
 )
-from hnydaqd.policy.onyx_metadata import hierarchy_nodes_disclosable
-from hnydaqd.policy.sql_disclosure import disclosable_clause_for_user
 
 router = APIRouter(prefix=HIERARCHY_NODES_PREFIX)
 
@@ -56,6 +56,9 @@ def list_accessible_hierarchy_nodes(
         external_group_ids=external_group_ids,
         user_id=user.id,
     )
+    # HNYDAQD: node titles are shown only to roles the operator allows for unclassified items.
+    if not hierarchy_nodes_disclosable(user):
+        nodes = []
     return HierarchyNodesResponse(
         nodes=[
             HierarchyNodeSummary(
@@ -142,6 +145,9 @@ def search_hierarchy_nodes(
         limit=HIERARCHY_NODE_SEARCH_LIMIT,
         user_id=user.id,
     )
+    # HNYDAQD: node titles are shown only to roles the operator allows for unclassified items.
+    if not hierarchy_nodes_disclosable(user):
+        nodes = []
     return HierarchyNodeSearchResponse(
         nodes=[
             HierarchyNodeSearchSummary(
