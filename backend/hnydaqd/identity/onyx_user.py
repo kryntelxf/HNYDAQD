@@ -30,7 +30,24 @@ def _is_onyx_full_admin(user: Any) -> bool:
         return False
 
 
+ANONYMOUS_EMAIL = "anonymous@onyx.app"  # mirrors onyx.configs.constants
+
+
+def _is_anonymous(user: Any) -> bool:
+    account_type = getattr(user, "account_type", None)
+    value = getattr(account_type, "value", account_type)
+    if value is not None and str(value).strip().upper() == "ANONYMOUS":
+        return True
+    email = getattr(user, "email", None)
+    return bool(email) and str(email).strip().lower() == ANONYMOUS_EMAIL
+
+
 def resolve_hnydaqd_role(user: Any) -> UserRole:
+    # Anonymous callers (for example the Slack bot in a public channel) are the
+    # lowest role. Onyx ACL may let them read "public" documents, but HNYDAQD
+    # classification still applies: they get PUBLIC content only.
+    if _is_anonymous(user):
+        return UserRole.ANONYMOUS
     return determine_role(
         is_admin=_is_onyx_full_admin(user),
         email=getattr(user, "email", None),
