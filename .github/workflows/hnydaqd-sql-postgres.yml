@@ -1,8 +1,8 @@
 name: HNYDAQD SQL Disclosure (Postgres)
 
-# Runs the disclosure SQL predicates against a real Postgres database. This is the
-# only job that executes those predicates. Run it on a branch and review the result
-# before merging.
+# Runs the disclosure and pagination SQL against a real PostgreSQL database.
+# This job sets HNYDAQD_PG_REQUIRED=1, so a missing database FAILS the tests and a
+# skipped test FAILS the job. Run it on a branch and review the counts before merging.
 
 on:
   pull_request:
@@ -31,6 +31,7 @@ jobs:
       PYTHONPATH: ./backend
       DISABLE_TELEMETRY: "true"
       HNYDAQD_PG_URL: postgresql+psycopg2://hnydaqd:hnydaqd@localhost:5432/hnydaqd_test
+      HNYDAQD_PG_REQUIRED: "1"
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
@@ -49,5 +50,43 @@ jobs:
             -r backend/requirements/ee.txt
           python -m pip install --user psycopg2-binary
 
-      - name: Run SQL disclosure tests against Postgres
-        run: python -m pytest -c backend/hnydaqd/pytest.ini --rootdir=backend/hnydaqd -v backend/hnydaqd/tests_onyx/test_sql_disclosure_postgres.py
+      - name: Confirm PostgreSQL is reachable
+        run: |
+          python - <<'PY'
+          import os
+          from sqlalchemy import create_engine, text
+          engine = create_engine(os.environ["HNYDAQD_PG_URL"])
+          with engine.connect() as conn:
+              print("PostgreSQL version:", conn.execute(text("select version()")).scalar())
+          PY
+
+      - name: Run PostgreSQL tests (skips are not allowed)
+        run: |
+          python -m pytest -c backend/hnydaqd/pytest.ini --rootdir=backend/hnydaqd -v \
+            --junitxml=pg-junit.xml \
+            backend/hnydaqd/tests_onyx/test_sql_disclosure_postgres.py \
+            backend/hnydaqd/tests_onyx/test_find_tags_postgres.py \
+            backend/hnydaqd/tests_onyx/test_pagination_postgres.py
+
+      - name: Summarize PASS, FAIL, SKIP and enforce them
+        if: always()
+        run: |
+          python - <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          try:
+              root = ET.parse("pg-junit.xml").getroot()
+          except FileNotFoundError:
+              print("FAIL: pg-junit.xml was not produced; the tests did not run.")
+              sys.exit(1)
+          suites = [root] if root.tag == "testsuite" else list(root)
+          total = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0}
+          for suite in suites:
+              for key in total:
+                  total[key] += int(suite.get(key, 0))
+          failed = total["failures"] + total["errors"]
+          passed = total["tests"] - failed - total["skipped"]
+          print(f"PASS={passed} FAIL={failed} SKIP={total['skipped']}")
+          if total["skipped"] or failed or passed == 0:
+              print("Job fails: every PostgreSQL test must run and pass.")
+              sys.exit(1)
+          PY
