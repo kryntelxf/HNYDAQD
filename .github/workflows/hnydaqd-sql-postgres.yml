@@ -1,7 +1,7 @@
 name: HNYDAQD SQL Disclosure (Postgres)
 
-# Runs the disclosure and pagination SQL against a real PostgreSQL database.
-# This job sets HNYDAQD_PG_REQUIRED=1, so a missing database FAILS the tests and a
+# Runs the disclosure, tag, pagination, and hierarchy-subtree SQL against a real PostgreSQL
+# database. This job sets HNYDAQD_PG_REQUIRED=1, so a missing database FAILS the tests and a
 # skipped test FAILS the job. Run it on a branch and review the counts before merging.
 
 on:
@@ -66,7 +66,8 @@ jobs:
             --junitxml=pg-junit.xml \
             backend/hnydaqd/tests_onyx/test_sql_disclosure_postgres.py \
             backend/hnydaqd/tests_onyx/test_find_tags_postgres.py \
-            backend/hnydaqd/tests_onyx/test_pagination_postgres.py
+            backend/hnydaqd/tests_onyx/test_pagination_postgres.py \
+            backend/hnydaqd/tests_onyx/test_hierarchy_subtree_postgres.py
 
       - name: Summarize PASS, FAIL, SKIP and enforce them
         if: always()
