@@ -1,0 +1,59 @@
+name: HNYDAQD Live Stack (manual)
+
+# Starts the real Onyx stack with the HNYDAQD overlay and runs live_smoke.py against the
+# running API. Manual only (workflow_dispatch), not required on pull requests, until it is
+# green on a branch. Passing this job is the first real RUNTIME evidence; until then, nothing
+# is RUNTIME-VERIFIED. Credentials below are throwaway values for an ephemeral CI runner only.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live-stack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      HNYDAQD_LIVE_BASE: http://localhost
+      HNYDAQD_OWNER_EMAIL: owner@ci.example.invalid
+      HNYDAQD_OWNER_PASSWORD: ci-owner-Passw0rd!
+      HNYDAQD_INVESTOR_EMAIL: investor@ci.example.invalid
+      HNYDAQD_INVESTOR_PASSWORD: ci-investor-Passw0rd!
+      HNYDAQD_INGEST_CC_INTERNAL: "1"
+      HNYDAQD_INGEST_CC_RAW: "2"
+      # Owner is the first registered user; make that email an HNYDAQD OWNER explicitly.
+      HNYDAQD_OWNER_EMAILS: owner@ci.example.invalid
+      HNYDAQD_INGEST_CLASSIFICATION_BY_CC_PAIR: "1=INTERNAL,2=RAW_SECRET"
+      HNYDAQD_EMBEDDING_MODEL_SERVER_PRIVATE: "true"
+      HNYDAQD_PRIVATE_EMBEDDING_PROVIDERS: ""
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Start the stack with the HNYDAQD overlay
+        run: |
+          docker compose \
+            -f deployment/docker_compose/docker-compose.yml \
+            -f deployment/hnydaqd/docker-compose.hnydaqd.yml \
+            up -d
+
+      - name: Run the live smoke test
+        run: python3 deployment/hnydaqd/ci/live_smoke.py
+
+      - name: Show logs on failure
+        if: failure()
+        run: |
+          docker compose \
+            -f deployment/docker_compose/docker-compose.yml \
+            -f deployment/hnydaqd/docker-compose.hnydaqd.yml \
+            logs --tail=300 api_server background nginx || true
+
+      - name: Stop the stack
+        if: always()
+        run: |
+          docker compose \
+            -f deployment/docker_compose/docker-compose.yml \
+            -f deployment/hnydaqd/docker-compose.hnydaqd.yml \
+            down -v || true
