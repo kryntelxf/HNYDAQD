@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """Live smoke test for a running HNYDAQD stack. Standard library only.
 
-What it checks against the real API server, real login, and real indexing:
+Checks against the real API server, real login, and real indexing:
 1. The owner (first registered user, made Onyx admin, listed in HNYDAQD_OWNER_EMAILS)
    and an investor (a normal user) log in with real cookies.
 2. The owner ingests two documents through the ingestion API: one mapped to INTERNAL,
    one mapped to RAW_SECRET. Each carries a tag.
 3. Indexing writes the tags. The script waits until the owner sees them.
-4. The owner sees both tags. The investor must not see the RAW_SECRET tag.
-   Control keys (hnydaqd.*) must never be returned to anyone.
+4. The owner sees both tags. The investor sees the INTERNAL tag (proving the investor
+   view is not empty) and must not see the RAW_SECRET tag. Control keys (hnydaqd.*)
+   must never be returned to anyone.
 
 Exit code 0 = all checks passed. Any failure prints FAIL and exits 1.
-Run with HNYDAQD_LIVE_BASE, HNYDAQD_OWNER_EMAIL, HNYDAQD_OWNER_PASSWORD,
-HNYDAQD_INVESTOR_EMAIL, HNYDAQD_INVESTOR_PASSWORD set (see the workflow).
+Writes live_smoke_results.json next to the working directory for the workflow artifact.
 """
 
 from __future__ import annotations
@@ -31,12 +31,13 @@ OWNER = (os.environ["HNYDAQD_OWNER_EMAIL"], os.environ["HNYDAQD_OWNER_PASSWORD"]
 INVESTOR = (os.environ["HNYDAQD_INVESTOR_EMAIL"], os.environ["HNYDAQD_INVESTOR_PASSWORD"])
 INGEST_CC_PAIR_INTERNAL = int(os.environ.get("HNYDAQD_INGEST_CC_INTERNAL", "1"))
 INGEST_CC_PAIR_RAW = int(os.environ.get("HNYDAQD_INGEST_CC_RAW", "2"))
+RESULTS_PATH = os.environ.get("HNYDAQD_LIVE_RESULTS", "live_smoke_results.json")
 
-results: list[tuple[str, bool, str]] = []
+results: list[dict] = []
 
 
 def check(name: str, ok: bool, detail: str = "") -> None:
-    results.append((name, ok, detail))
+    results.append({"check": name, "ok": bool(ok), "detail": "" if ok else detail})
     print(f"{'PASS' if ok else 'FAIL'}: {name}" + (f" -- {detail}" if detail and not ok else ""))
 
 
@@ -156,7 +157,9 @@ def main() -> int:
         investor_tags = valid_tags(investor)
         check("owner sees the INTERNAL tag", ("project", "alpha") in owner_tags)
         check("owner sees the RAW_SECRET tag", ("project", "secret-codename") in owner_tags)
-        check("investor sees the INTERNAL tag", ("project", "alpha") in investor_tags,
+        # Guard against a vacuous pass: the investor view must not be empty.
+        check("investor view is not empty (sees the INTERNAL tag)",
+              ("project", "alpha") in investor_tags,
               f"investor tags: {sorted(investor_tags)}")
         check("investor does NOT see the RAW_SECRET tag",
               ("project", "secret-codename") not in investor_tags,
@@ -171,8 +174,11 @@ def main() -> int:
 
 
 def finish() -> int:
-    failed = [name for name, ok, _ in results if not ok]
+    failed = [r for r in results if not r["ok"]]
     passed = len(results) - len(failed)
+    summary = {"pass": passed, "fail": len(failed), "checks": results}
+    with open(RESULTS_PATH, "w", encoding="utf-8") as handle:
+        json.dump(summary, handle, indent=2)
     print(f"SUMMARY PASS={passed} FAIL={len(failed)}")
     return 1 if failed or not results else 0
 
