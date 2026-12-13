@@ -1,9 +1,9 @@
 name: HNYDAQD Live Stack (manual)
 
 # Starts the real Onyx stack with the HNYDAQD overlay and runs live_smoke.py against the
-# running API. Manual only (workflow_dispatch), not required on pull requests, until it is
-# green on a branch. Passing this job is the first real RUNTIME evidence; until then, nothing
-# is RUNTIME-VERIFIED. Credentials below are throwaway values for an ephemeral CI runner only.
+# running API. Manual only (workflow_dispatch). The results JSON is uploaded as an artifact
+# so the exact PASS and FAIL checks can be reviewed. Credentials are throwaway values for an
+# ephemeral runner only.
 
 on:
   workflow_dispatch:
@@ -23,11 +23,11 @@ jobs:
       HNYDAQD_INVESTOR_PASSWORD: ci-investor-Passw0rd!
       HNYDAQD_INGEST_CC_INTERNAL: "1"
       HNYDAQD_INGEST_CC_RAW: "2"
-      # Owner is the first registered user; make that email an HNYDAQD OWNER explicitly.
       HNYDAQD_OWNER_EMAILS: owner@ci.example.invalid
       HNYDAQD_INGEST_CLASSIFICATION_BY_CC_PAIR: "1=INTERNAL,2=RAW_SECRET"
       HNYDAQD_EMBEDDING_MODEL_SERVER_PRIVATE: "true"
       HNYDAQD_PRIVATE_EMBEDDING_PROVIDERS: ""
+      HNYDAQD_LIVE_RESULTS: live_smoke_results.json
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
@@ -41,6 +41,14 @@ jobs:
 
       - name: Run the live smoke test
         run: python3 deployment/hnydaqd/ci/live_smoke.py
+
+      - name: Upload live results
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: live-smoke-results
+          path: live_smoke_results.json
+          if-no-files-found: warn
 
       - name: Show logs on failure
         if: failure()
