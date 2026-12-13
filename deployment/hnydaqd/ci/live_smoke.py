@@ -2,17 +2,18 @@
 """Live smoke test for a running HNYDAQD stack. Standard library only.
 
 Checks against the real API server, real login, and real indexing:
-1. The owner (first registered user, made Onyx admin, listed in HNYDAQD_OWNER_EMAILS)
-   and an investor (a normal user) log in with real cookies.
+1. The owner (first registered user, made Onyx admin, listed in HNYDAQD_OWNER_EMAILS),
+   an investor (a normal user), and an admin-but-not-owner (promoted to Onyx admin by the
+   owner, NOT listed in HNYDAQD_OWNER_EMAILS) log in with real cookies.
 2. The owner ingests two documents through the ingestion API: one mapped to INTERNAL,
    one mapped to RAW_SECRET. Each carries a tag.
 3. Indexing writes the tags. The script waits until the owner sees them.
-4. The owner sees both tags. The investor sees the INTERNAL tag (proving the investor
-   view is not empty) and must not see the RAW_SECRET tag. Control keys (hnydaqd.*)
-   must never be returned to anyone.
+4. The owner sees both tags. The investor and the admin-not-owner each see the INTERNAL
+   tag (proving the view is not empty) and must not see the RAW_SECRET tag. Control keys
+   (hnydaqd.*) must never be returned to anyone.
 
 Exit code 0 = all checks passed. Any failure prints FAIL and exits 1.
-Writes live_smoke_results.json next to the working directory for the workflow artifact.
+Writes live_smoke_results.json (path from HNYDAQD_LIVE_RESULTS) for the workflow artifact.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ import urllib.request
 BASE = os.environ.get("HNYDAQD_LIVE_BASE", "http://localhost").rstrip("/")
 OWNER = (os.environ["HNYDAQD_OWNER_EMAIL"], os.environ["HNYDAQD_OWNER_PASSWORD"])
 INVESTOR = (os.environ["HNYDAQD_INVESTOR_EMAIL"], os.environ["HNYDAQD_INVESTOR_PASSWORD"])
+ADMIN = (os.environ["HNYDAQD_ADMIN_EMAIL"], os.environ["HNYDAQD_ADMIN_PASSWORD"])
 INGEST_CC_PAIR_INTERNAL = int(os.environ.get("HNYDAQD_INGEST_CC_INTERNAL", "1"))
 INGEST_CC_PAIR_RAW = int(os.environ.get("HNYDAQD_INGEST_CC_RAW", "2"))
 RESULTS_PATH = os.environ.get("HNYDAQD_LIVE_RESULTS", "live_smoke_results.json")
@@ -93,6 +95,13 @@ def login(credentials: tuple[str, str]):
     return opener
 
 
+def promote_to_admin(owner_opener, email: str) -> None:
+    status, body = call(owner_opener, "PATCH", "/api/manage/admin/users/admin-access",
+                        body={"user_email": email, "is_admin": True})
+    if status not in (200, 204):
+        raise RuntimeError(f"promote {email} to admin failed: {status} {body[:300]!r}")
+
+
 def ingest(opener, doc_id: str, title: str, text: str, cc_pair: int, metadata: dict) -> None:
     payload = {
         "document": {
@@ -138,9 +147,12 @@ def main() -> int:
     try:
         register(*OWNER)
         register(*INVESTOR)
+        register(*ADMIN)
         owner = login(OWNER)
         investor = login(INVESTOR)
-        check("owner and investor log in", True)
+        promote_to_admin(owner, ADMIN[0])
+        admin = login(ADMIN)
+        check("owner, investor, and admin-not-owner log in; admin promoted by owner", True)
 
         ingest(owner, "live-internal", "live internal doc", "synthetic internal text",
                INGEST_CC_PAIR_INTERNAL, {"project": "alpha"})
@@ -155,19 +167,27 @@ def main() -> int:
 
         owner_tags = valid_tags(owner)
         investor_tags = valid_tags(investor)
+        admin_tags = valid_tags(admin)
+
         check("owner sees the INTERNAL tag", ("project", "alpha") in owner_tags)
         check("owner sees the RAW_SECRET tag", ("project", "secret-codename") in owner_tags)
-        # Guard against a vacuous pass: the investor view must not be empty.
+
+        # Non-vacuous: each non-owner view must contain the INTERNAL tag first.
         check("investor view is not empty (sees the INTERNAL tag)",
-              ("project", "alpha") in investor_tags,
-              f"investor tags: {sorted(investor_tags)}")
+              ("project", "alpha") in investor_tags, f"investor tags: {sorted(investor_tags)}")
         check("investor does NOT see the RAW_SECRET tag",
               ("project", "secret-codename") not in investor_tags,
               f"investor tags: {sorted(investor_tags)}")
-        check("no hnydaqd.* control keys returned to owner",
-              not any(str(k).lower().startswith("hnydaqd.") for k, _ in owner_tags))
-        check("no hnydaqd.* control keys returned to investor",
-              not any(str(k).lower().startswith("hnydaqd.") for k, _ in investor_tags))
+
+        check("admin-not-owner view is not empty (sees the INTERNAL tag)",
+              ("project", "alpha") in admin_tags, f"admin tags: {sorted(admin_tags)}")
+        check("admin-not-owner does NOT see the RAW_SECRET tag (Onyx admin is not HNYDAQD OWNER)",
+              ("project", "secret-codename") not in admin_tags,
+              f"admin tags: {sorted(admin_tags)}")
+
+        for label, tags in (("owner", owner_tags), ("investor", investor_tags), ("admin", admin_tags)):
+            check(f"no hnydaqd.* control keys returned to {label}",
+                  not any(str(k).lower().startswith("hnydaqd.") for k, _ in tags))
     except Exception as error:  # noqa: BLE001 - report the failing step, do not hide it
         check("live flow completed", False, f"{type(error).__name__}: {error}")
     return finish()
