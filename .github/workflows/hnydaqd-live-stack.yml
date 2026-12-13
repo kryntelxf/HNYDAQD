@@ -21,6 +21,8 @@ jobs:
       HNYDAQD_OWNER_PASSWORD: ci-owner-Passw0rd!
       HNYDAQD_INVESTOR_EMAIL: investor@ci.example.invalid
       HNYDAQD_INVESTOR_PASSWORD: ci-investor-Passw0rd!
+      HNYDAQD_ADMIN_EMAIL: admin@ci.example.invalid
+      HNYDAQD_ADMIN_PASSWORD: ci-admin-Passw0rd!
       HNYDAQD_INGEST_CC_INTERNAL: "1"
       HNYDAQD_INGEST_CC_RAW: "2"
       HNYDAQD_OWNER_EMAILS: owner@ci.example.invalid
