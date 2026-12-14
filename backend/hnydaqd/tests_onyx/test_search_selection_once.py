@@ -2,6 +2,7 @@
 
 Calls the real SearchTool._once_selection_resolver and the real HNYDAQD gate. Only the
 factory and the primary model are stand-ins, and every factory call is counted.
+gate_chunks_for_user returns the allowed chunks as a list.
 """
 
 import threading
@@ -133,19 +134,19 @@ def _owner():
 def test_secret_documents_are_refused_for_an_external_fallback_provider(monkeypatch, level) -> None:
     monkeypatch.delenv("HNYDAQD_PRIVATE_LLM_PROVIDERS", raising=False)
     chunks = [_Chunk("secret", metadata={MANAGED: "true", CLS: level})]
-    decision = gate_chunks_for_user(chunks, user=_owner(), llm_providers=["openai"], purpose="selection-fallback")
-    assert decision.allowed == []
+    allowed = gate_chunks_for_user(chunks, user=_owner(), llm_providers=["openai"], purpose="selection-fallback")
+    assert allowed == []
 
 
 def test_unknown_provider_refuses_secret_documents_even_for_owner(monkeypatch) -> None:
     monkeypatch.delenv("HNYDAQD_PRIVATE_LLM_PROVIDERS", raising=False)
     chunks = [_Chunk("secret", metadata={MANAGED: "true", CLS: "RAW_SECRET"})]
-    decision = gate_chunks_for_user(chunks, user=_owner(), llm_providers=[UNKNOWN_PROVIDER], purpose="selection-fallback")
-    assert decision.allowed == []
+    allowed = gate_chunks_for_user(chunks, user=_owner(), llm_providers=[UNKNOWN_PROVIDER], purpose="selection-fallback")
+    assert allowed == []
 
 
 def test_secret_documents_are_allowed_only_when_the_operator_declares_the_provider_private(monkeypatch) -> None:
     monkeypatch.setenv("HNYDAQD_PRIVATE_LLM_PROVIDERS", "ollama")
     chunks = [_Chunk("secret", metadata={MANAGED: "true", CLS: "RAW_SECRET"})]
-    decision = gate_chunks_for_user(chunks, user=_owner(), llm_providers=["ollama"], purpose="selection-fallback")
-    assert [c.document_id for c in decision.allowed] == ["secret"]
+    allowed = gate_chunks_for_user(chunks, user=_owner(), llm_providers=["ollama"], purpose="selection-fallback")
+    assert [c.document_id for c in allowed] == ["secret"]
