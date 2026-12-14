@@ -885,13 +885,38 @@ class SearchTool(Tool):
             tool_call_id=invocation.call_id,
         )
 
+    def _once_selection_resolver(self) -> Callable[[], LLM]:
+        """A resolver for ONE search() invocation. The selection factory runs at most once,
+        when first needed. The memo lives in this closure, not on the instance, so
+        concurrent or later invocations never share or reuse a model. A failed factory
+        falls back to the primary model, which the HNYDAQD gate already lists as a provider.
+        """
+        state: dict[str, LLM] = {}
+
+        def resolve() -> LLM:
+            if "llm" not in state:
+                llm: LLM = self.llm
+                if self._selection_llm_factory is not None:
+                    try:
+                        llm = self._selection_llm_factory()
+                    except Exception:
+                        logger.warning(
+                            "Search selection model unavailable, using the primary model",
+                            exc_info=True,
+                        )
+                state["llm"] = llm
+            return state["llm"]
+
+        return resolve
+
     def _apply_hnydaqd_gate(
-        self, chunks: list[InferenceChunk]
+        self,
+        chunks: list[InferenceChunk],
+        resolve_selection: Callable[[], LLM] | None = None,
     ) -> list[InferenceChunk]:
         """Drop chunks the user/LLM combination may not receive (HNYDAQD)."""
         from hnydaqd.policy.onyx_gate import (
             DECISION_MODEL_PROVIDER,
-            UNKNOWN_PROVIDER,
             client_providers,
             gate_chunks_for_user,
             llm_provider_name,
@@ -913,10 +938,8 @@ class SearchTool(Tool):
 
         providers = [llm_provider_name(self.llm), *client]
         if self._selection_llm_factory is not None:
-            try:
-                providers.append(llm_provider_name(self._selection_llm_factory()))
-            except Exception:
-                providers.append(UNKNOWN_PROVIDER)
+            resolve = resolve_selection or self._once_selection_resolver()
+            providers.append(llm_provider_name(resolve()))
         # The hosted decision model also receives chunk text for reranking.
         if self._resolve_decision_client() is not None:
             providers.append(DECISION_MODEL_PROVIDER)
@@ -1399,7 +1422,9 @@ class SearchTool(Tool):
         # HNYDAQD: single classification gate per tool invocation, after all
         # expanded queries and federated results are fused and BEFORE any LLM
         # (selection model, section expansion, answering model) sees content.
-        top_chunks = self._apply_hnydaqd_gate(top_chunks)
+        # One selection resolver per search() call, shared by the gate and the selection step.
+        resolve_selection = self._once_selection_resolver()
+        top_chunks = self._apply_hnydaqd_gate(top_chunks, resolve_selection)
 
         # We can disregard all of the chunks that exceed the num_hits parameter since it's not valid to have
         # documents/contents from things that aren't returned to the user on the frontend
@@ -1435,15 +1460,7 @@ class SearchTool(Tool):
                 scope_note=scope_note,
             )
 
-        selection_llm = self.llm
-        if self._selection_llm_factory is not None:
-            try:
-                selection_llm = self._selection_llm_factory()
-            except Exception:
-                logger.warning(
-                    "Search selection model unavailable, using the primary model",
-                    exc_info=True,
-                )
+        selection_llm = resolve_selection()
         decision_client = self._resolve_decision_client()
         # With a decision model, search can rank and expand without the primary
         # model, so an exhausted primary budget only rules out LLM fallbacks.
