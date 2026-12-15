@@ -1,8 +1,7 @@
-name: HNYDAQD Upstream Test Report (manual)
+name: HNYDAQD Upstream Test Report (manual, report only)
 
-# Report only. Runs the upstream unit tests, keeps the JUnit XML, and writes exact PASS,
-# FAIL, and SKIP counts with names and skip reasons. It never blocks a merge, because
-# the pytest step is allowed to fail so that the report is always produced.
+# REPORT ONLY. A green job means the report was produced. It does NOT mean the tests passed.
+# Read the job summary sections "Laporan", "Hasil test", and "Keputusan" to see which is which.
 
 on:
   workflow_dispatch:
@@ -13,44 +12,204 @@ permissions:
 jobs:
   upstream-report:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       PYTHONPATH: ./backend
       DISABLE_TELEMETRY: "true"
+      # Fixed worker count. The runner CPU count is not verified, so it is not used to
+      # choose a worker count. Change this only after env-check.txt shows the runner resources.
+      HNYDAQD_PYTEST_WORKERS: "2"
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
-
-      - name: Set up Python 3.13
-        uses: actions/setup-python@v6
         with:
-          python-version: "3.13"
+          persist-credentials: false
 
-      - name: Install Onyx backend dependencies
+      - name: Setup Python and install dependencies (upstream composite action)
+        uses: ./.github/actions/setup-python-and-install-dependencies
+        with:
+          requirements: |
+            backend/requirements/default.txt
+            backend/requirements/dev.txt
+            backend/requirements/model_server.txt
+            backend/requirements/ee.txt
+
+      - name: Record environment (venv check, tool versions, runner resources)
+        shell: bash
         run: |
-          python -m pip install --upgrade pip uv
-          uv pip install --system \
-            -r backend/requirements/default.txt \
-            -r backend/requirements/dev.txt \
-            -r backend/requirements/ee.txt
+          {
+            echo "expected_venv=$RUNNER_TEMP/venv"
+            echo "python_on_path=$(command -v python || echo MISSING)"
+            echo "py.test_on_path=$(command -v py.test || echo MISSING)"
+            if python -c "import os,sys; sys.exit(0 if os.path.realpath(sys.prefix)==os.path.realpath(os.environ['RUNNER_TEMP']+'/venv') else 1)"; then
+              echo "venv_match=yes"
+            else
+              echo "venv_match=no"
+            fi
+            python -c "import sys; print('sys_prefix=' + sys.prefix)" || true
+            python -c "import pytest; print('pytest=' + pytest.__version__)" || echo "pytest=NOT IMPORTABLE"
+            python -c "import xdist; print('pytest_xdist=' + xdist.__version__)" || echo "pytest_xdist=NOT IMPORTABLE"
+            echo "nproc=$(nproc)"
+            free -h || true
+          } > env-check.txt 2>&1
+          cat env-check.txt
 
-      - name: Run upstream unit tests (report only)
+      - name: Run upstream unit tests (report only; pytest exit code saved as-is)
+        shell: bash
         run: |
-          python -m pytest backend/tests/unit -q -rfEs --tb=short \
-            --junitxml=upstream-junit.xml || true
+          set +e
+          py.test -o junit_family=xunit2 -v -n "$HNYDAQD_PYTEST_WORKERS" backend/tests/unit \
+            --junitxml=upstream-junit.xml >pytest-stdout.log 2>pytest-stderr.log
+          echo "$?" > pytest-exitcode.txt
+          exit 0
 
-      - name: Summarize PASS, FAIL, SKIP
+      - name: Build job summary (report status kept separate from test status)
         if: always()
+        shell: bash
         run: |
-          python3 deployment/hnydaqd/ci/summarize_junit.py upstream-junit.xml upstream-summary.md
-          cat upstream-summary.md >> "$GITHUB_STEP_SUMMARY"
+          python3 - <<'PY'
+          import os
+          import re
+          import xml.etree.ElementTree as ET
+          from collections import Counter
 
-      - name: Upload report
+          def read(path, default):
+              try:
+                  with open(path, encoding="utf-8", errors="replace") as handle:
+                      return handle.read().strip()
+              except OSError:
+                  return default
+
+          MEANING = {
+              "0": "Semua test yang dijalankan lulus.",
+              "1": "Ada test yang gagal (sudah dijalankan, tidak lulus).",
+              "2": "Pytest dihentikan. Sering berarti gagal dikoleksi (error saat mengimpor modul test).",
+              "3": "Kesalahan internal pytest.",
+              "4": "Kesalahan penggunaan pytest (argumen).",
+              "5": "Tidak ada test yang terkumpul.",
+              "127": "Perintah py.test tidak ditemukan.",
+          }
+
+          def build():
+              exit_code = read("pytest-exitcode.txt", "")
+              env_text = read("env-check.txt", "env-check.txt tidak dihasilkan")
+              venv_ok = "venv_match=yes" in env_text
+
+              counts = Counter()
+              rows = []
+              xml_state = "XML tidak ada"
+              if os.path.exists("upstream-junit.xml"):
+                  try:
+                      root = ET.parse("upstream-junit.xml").getroot()
+                      xml_state = "XML terbaca"
+                      for case in root.iter("testcase"):
+                          name = f"{case.get('classname')}::{case.get('name')}"
+                          error = case.find("error")
+                          failure = case.find("failure")
+                          skipped = case.find("skipped")
+                          if error is not None or failure is not None:
+                              kind = "ERROR" if error is not None else "FAIL"
+                              node = error if error is not None else failure
+                              first = ((node.get("message") or "").splitlines() or [""])[0][:200]
+                              counts[kind] += 1
+                              rows.append((kind, name, first))
+                          elif skipped is not None:
+                              counts["SKIP"] += 1
+                          else:
+                              counts["PASS"] += 1
+                  except ET.ParseError as error:
+                      xml_state = f"XML rusak atau terpotong ({error})"
+                  except Exception as error:  # noqa: BLE001 - the summary must never fail
+                      xml_state = f"XML tidak dapat dibaca ({type(error).__name__})"
+
+              stdout_text = read("pytest-stdout.log", "")
+              collection_error = re.search(r"errors? during collection", stdout_text) is not None
+              executed = counts["PASS"] + counts["FAIL"]
+              xml_ok = xml_state == "XML terbaca"
+
+              if exit_code == "0" and not xml_ok:
+                  verdict = "TIDAK DAPAT DIPASTIKAN (exit 0, tetapi XML tidak terbaca)"
+              elif exit_code == "0":
+                  verdict = "TEST BERHASIL (semua yang dijalankan lulus; lihat jumlah SKIP)"
+              elif exit_code == "1":
+                  verdict = "TEST GAGAL" + ("" if xml_ok else " (rincian tidak terbaca dari XML)")
+              elif exit_code == "5":
+                  verdict = "TIDAK ADA TEST YANG TERKUMPUL (pytest exit 5)"
+              elif exit_code == "2" and collection_error:
+                  verdict = "ERROR SAAT KOLEKSI TEST: pytest berhenti sebelum menjalankan test (" + str(counts["ERROR"]) + " error koleksi dicatat di XML)"
+              elif exit_code == "2" and executed > 0:
+                  verdict = "PYTEST BERHENTI SETELAH SEBAGIAN TEST BERJALAN (PASS " + str(counts["PASS"]) + ", FAIL " + str(counts["FAIL"]) + ")"
+              elif exit_code == "2":
+                  verdict = "PYTEST BERHENTI TANPA MENJALANKAN TEST (penyebab tidak terlihat di log)"
+              elif exit_code == "3":
+                  verdict = "KESALAHAN INTERNAL PYTEST (exit 3)"
+              elif exit_code == "4":
+                  verdict = "KESALAHAN PENGGUNAAN PYTEST (exit 4, argumen tidak valid)"
+              elif exit_code == "127":
+                  verdict = "PERINTAH py.test TIDAK DITEMUKAN (exit 127)"
+              elif exit_code == "":
+                  verdict = "TIDAK DAPAT DITENTUKAN (exit code tidak tersimpan)"
+              else:
+                  verdict = "KODE EXIT TIDAK DIKENAL: " + exit_code
+
+              out = [
+                  "# Upstream unit-test report",
+                  "",
+                  "**Status workflow hanya berarti laporan dibuat.** Ia bukan status test.",
+                  "",
+                  "## Ringkasan",
+                  "- Ringkasan dibuat: YA (file ringkasan ditulis)",
+                  f"- Exit code pytest (asli, tidak diubah): `{exit_code or 'TIDAK TERSIMPAN'}`",
+                  "- Instalasi masuk venv composite action: "
+                  + ("TERBUKTI (venv_match=yes)" if venv_ok else "TIDAK TERBUKTI (lihat env-check.txt)"),
+                  "",
+                  "## Hasil test (dari JUnit XML)",
+                  f"- Status XML: {xml_state}",
+                  f"- PASS: {counts['PASS']}",
+                  f"- FAIL: {counts['FAIL']}",
+                  f"- ERROR (termasuk gagal dikoleksi): {counts['ERROR']}",
+                  f"- SKIP: {counts['SKIP']}",
+                  "",
+                  "## Keputusan",
+                  f"**{verdict}**",
+                  "",
+                  (f"Arti exit code: {MEANING.get(exit_code, 'tidak dikenal')}"
+                   + ("" if xml_state == "XML terbaca" or exit_code not in ("0", "") else
+                      " (belum diverifikasi, karena XML tidak terbaca)")),
+                  "",
+                  "## Daftar FAIL dan ERROR (maks. 200)",
+              ]
+              if not rows:
+                  out.append("Tidak ada.")
+              for kind, name, first in rows[:200]:
+                  out.append(f"- {kind} `{name}`: {first}")
+              out += ["", "## Environment (env-check.txt)", "```", env_text, "```", ""]
+              return "\n".join(out) + "\n"
+
+          try:
+              report = build()
+          except Exception as error:  # noqa: BLE001 - never fail the job from the summary
+              report = f"# Upstream unit-test report\n\nRingkasan tidak dapat dibuat: {type(error).__name__}: {error}\n"
+
+          with open("upstream-summary.md", "w", encoding="utf-8") as handle:
+              handle.write(report)
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as handle:
+                  handle.write(report)
+          PY
+
+      - name: Upload report artifacts (always, even when pytest failed)
         if: always()
         uses: actions/upload-artifact@v5
         with:
           name: upstream-test-report
           path: |
             upstream-junit.xml
+            pytest-stdout.log
+            pytest-stderr.log
+            pytest-exitcode.txt
+            env-check.txt
             upstream-summary.md
           if-no-files-found: warn
+          retention-days: 14
