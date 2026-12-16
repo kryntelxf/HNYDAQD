@@ -32,15 +32,26 @@ def pg_url_or_skip_or_fail() -> str:
     return url
 
 
+# Tables the disclosure, tag, pagination, and hierarchy tests need. The knowledge-graph
+# tables are excluded: two of them define a unique constraint with the same name, which
+# makes CREATE fail on PostgreSQL (DuplicateTable). These tests never use those tables.
+EXCLUDED_TABLE_PREFIXES = ("kg_",)
+
+
 def open_session():
-    """Create the full schema on the configured database and return a session."""
+    """Create the needed schema on the configured database and return a session."""
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
 
     from onyx.db.models import Base
 
     engine = create_engine(pg_url_or_skip_or_fail())
-    Base.metadata.create_all(engine)
+    tables = [
+        table
+        for table in Base.metadata.sorted_tables
+        if not table.name.startswith(EXCLUDED_TABLE_PREFIXES)
+    ]
+    Base.metadata.create_all(engine, tables=tables)
     return sessionmaker(bind=engine)()
 
 
