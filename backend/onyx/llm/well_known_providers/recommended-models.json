@@ -1,12 +1,12 @@
 {
-  "version": "1.27",
-  "updated_at": "2026-11-16T00:00:00Z",
+  "version": "1.28",
+  "updated_at": "2026-12-16T00:00:00Z",
   "providers": {
     "openai": {
-      "default_model": "gpt-6.1-sol",
+      "default_model": "gpt-6.2-sol",
       "additional_visible_models": [
         {
-          "name": "gpt-6.1-sol"
+          "name": "gpt-6.2-sol"
         },
         {
           "name": "gpt-6.1-terra"
@@ -54,11 +54,11 @@
       ]
     },
     "openrouter": {
-      "default_model": "z-ai/glm-5.3",
+      "default_model": "z-ai/glm-5.4",
       "additional_visible_models": [
         {
-          "name": "z-ai/glm-5.3",
-          "display_name": "GLM 5.3"
+          "name": "z-ai/glm-5.4",
+          "display_name": "GLM 5.4"
         },
         {
           "name": "deepseek/deepseek-v4-pro",
