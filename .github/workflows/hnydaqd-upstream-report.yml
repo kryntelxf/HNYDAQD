@@ -1,7 +1,7 @@
 name: HNYDAQD Upstream Test Report (manual, report only)
 
 # REPORT ONLY. A green job means the report was produced. It does NOT mean the tests passed.
-# Read the job summary sections "Laporan", "Hasil test", and "Keputusan" to see which is which.
+# Read the job summary sections "Ringkasan", "Hasil test", "Keputusan", and "Tes yang diabaikan".
 
 on:
   workflow_dispatch:
@@ -16,8 +16,6 @@ jobs:
     env:
       PYTHONPATH: ./backend
       DISABLE_TELEMETRY: "true"
-      # Fixed worker count. The runner CPU count is not verified, so it is not used to
-      # choose a worker count. Change this only after env-check.txt shows the runner resources.
       HNYDAQD_PYTEST_WORKERS: "2"
     steps:
       - name: Checkout code
@@ -54,12 +52,39 @@ jobs:
           } > env-check.txt 2>&1
           cat env-check.txt
 
+      - name: Build ignore list for tests that import ee.onyx (enterprise code is not in this repo)
+        shell: bash
+        run: |
+          set +e
+          grep -rlE '^\s*(from|import)\s+ee\.onyx' backend/tests/unit --include='*.py' | sort > ee-import-files.txt
+          : > ignored-ee-files.txt
+          : > ignored-ee-dirs.txt
+          while read -r f; do
+            [ -z "$f" ] && continue
+            if [ "$(basename "$f")" = "conftest.py" ]; then
+              dirname "$f" >> ignored-ee-dirs.txt
+            else
+              echo "$f" >> ignored-ee-files.txt
+            fi
+          done < ee-import-files.txt
+          sort -u -o ignored-ee-dirs.txt ignored-ee-dirs.txt
+          : > folder-test-files.txt
+          while read -r d; do
+            [ -z "$d" ] && continue
+            find "$d" -name 'test_*.py' | sort >> folder-test-files.txt
+          done < ignored-ee-dirs.txt
+          echo "ee-import files: $(wc -l < ee-import-files.txt) | ignored files: $(wc -l < ignored-ee-files.txt) | ignored folders: $(wc -l < ignored-ee-dirs.txt)"
+          exit 0
+
       - name: Run upstream unit tests (report only; pytest exit code saved as-is)
         shell: bash
         run: |
           set +e
+          IGNORE_ARGS=()
+          while read -r p; do [ -n "$p" ] && IGNORE_ARGS+=("--ignore=$p"); done < ignored-ee-files.txt
+          while read -r p; do [ -n "$p" ] && IGNORE_ARGS+=("--ignore=$p"); done < ignored-ee-dirs.txt
           py.test -o junit_family=xunit2 -v -n "$HNYDAQD_PYTEST_WORKERS" backend/tests/unit \
-            --junitxml=upstream-junit.xml >pytest-stdout.log 2>pytest-stderr.log
+            "${IGNORE_ARGS[@]}" --junitxml=upstream-junit.xml >pytest-stdout.log 2>pytest-stderr.log
           echo "$?" > pytest-exitcode.txt
           exit 0
 
@@ -73,12 +98,18 @@ jobs:
           import xml.etree.ElementTree as ET
           from collections import Counter
 
+          EE_IMPORT = re.compile(r'^\s*(from|import)\s+ee\.onyx', re.M)
+
           def read(path, default):
               try:
                   with open(path, encoding="utf-8", errors="replace") as handle:
                       return handle.read().strip()
               except OSError:
                   return default
+
+          def lines_of(path):
+              text = read(path, "")
+              return [line for line in text.splitlines() if line.strip()]
 
           MEANING = {
               "0": "Semua test yang dijalankan lulus.",
@@ -90,6 +121,32 @@ jobs:
               "127": "Perintah py.test tidak ditemukan.",
           }
 
+          def ignore_section():
+              direct = lines_of("ignored-ee-files.txt")
+              folders = lines_of("ignored-ee-dirs.txt")
+              hidden = []
+              unreadable = 0
+              for path in lines_of("folder-test-files.txt"):
+                  try:
+                      with open(path, encoding="utf-8", errors="replace") as handle:
+                          text = handle.read()
+                  except OSError:
+                      unreadable += 1
+                      continue
+                  if not EE_IMPORT.search(text):
+                      hidden.append(path)
+              out = [
+                  "## Tes yang diabaikan karena impor ee.onyx",
+                  "Kode enterprise (ee.onyx) tidak ada di repo ini, jadi file berikut tidak dijalankan.",
+                  f"- File test yang impor ee.onyx langsung (diabaikan): {len(direct)}",
+                  f"- Folder yang conftest.py-nya impor ee.onyx (seluruh folder diabaikan): {len(folders)}",
+                  f"- Tes NON-EE yang ikut tidak dijalankan karena berada di folder tersebut: {len(hidden)}",
+                  f"- Tidak dapat diperiksa (file tidak terbaca, tidak dihitung): {unreadable}",
+              ]
+              for path in hidden[:200]:
+                  out.append(f"  - `{path}`")
+              return out
+
           def build():
               exit_code = read("pytest-exitcode.txt", "")
               env_text = read("env-check.txt", "env-check.txt tidak dihasilkan")
@@ -97,6 +154,7 @@ jobs:
 
               counts = Counter()
               rows = []
+              indirect_ee = 0
               xml_state = "XML tidak ada"
               if os.path.exists("upstream-junit.xml"):
                   try:
@@ -110,6 +168,9 @@ jobs:
                           if error is not None or failure is not None:
                               kind = "ERROR" if error is not None else "FAIL"
                               node = error if error is not None else failure
+                              node_text = (node.text or "") + (node.get("message") or "")
+                              if kind == "ERROR" and "ee.onyx" in node_text:
+                                  indirect_ee += 1
                               first = ((node.get("message") or "").splitlines() or [""])[0][:200]
                               counts[kind] += 1
                               rows.append((kind, name, first))
@@ -119,7 +180,7 @@ jobs:
                               counts["PASS"] += 1
                   except ET.ParseError as error:
                       xml_state = f"XML rusak atau terpotong ({error})"
-                  except Exception as error:  # noqa: BLE001 - the summary must never fail
+                  except Exception as error:
                       xml_state = f"XML tidak dapat dibaca ({type(error).__name__})"
 
               stdout_text = read("pytest-stdout.log", "")
@@ -168,6 +229,7 @@ jobs:
                   f"- PASS: {counts['PASS']}",
                   f"- FAIL: {counts['FAIL']}",
                   f"- ERROR (termasuk gagal dikoleksi): {counts['ERROR']}",
+                  f"- ERROR karena impor ee.onyx secara tidak langsung (belum terdeteksi pola): {indirect_ee}",
                   f"- SKIP: {counts['SKIP']}",
                   "",
                   "## Keputusan",
@@ -177,8 +239,9 @@ jobs:
                    + ("" if xml_state == "XML terbaca" or exit_code not in ("0", "") else
                       " (belum diverifikasi, karena XML tidak terbaca)")),
                   "",
-                  "## Daftar FAIL dan ERROR (maks. 200)",
               ]
+              out += ignore_section()
+              out += ["", "## Daftar FAIL dan ERROR (maks. 200)"]
               if not rows:
                   out.append("Tidak ada.")
               for kind, name, first in rows[:200]:
@@ -188,7 +251,7 @@ jobs:
 
           try:
               report = build()
-          except Exception as error:  # noqa: BLE001 - never fail the job from the summary
+          except Exception as error:
               report = f"# Upstream unit-test report\n\nRingkasan tidak dapat dibuat: {type(error).__name__}: {error}\n"
 
           with open("upstream-summary.md", "w", encoding="utf-8") as handle:
@@ -211,5 +274,9 @@ jobs:
             pytest-exitcode.txt
             env-check.txt
             upstream-summary.md
+            ee-import-files.txt
+            ignored-ee-files.txt
+            ignored-ee-dirs.txt
+            folder-test-files.txt
           if-no-files-found: warn
           retention-days: 14
