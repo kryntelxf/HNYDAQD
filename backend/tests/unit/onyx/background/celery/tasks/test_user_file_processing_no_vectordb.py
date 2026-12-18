@@ -243,7 +243,7 @@ class TestProcessImplBranching:
         connector_mock = MagicMock()
         connector_mock.load_from_state.return_value = [_make_documents(["hello"])]
 
-        with patch(f"{TASKS_MODULE}.LocalFileConnector", return_value=connector_mock):
+        with patch(f"{TASKS_MODULE}.HNYDAQDManagedFileConnector", return_value=connector_mock):
             process_user_file_impl(
                 user_file_id=str(uf.id),
                 tenant_id="test-tenant",
@@ -271,7 +271,7 @@ class TestProcessImplBranching:
         connector_mock = MagicMock()
         connector_mock.load_from_state.return_value = [_make_documents(["hello"])]
 
-        with patch(f"{TASKS_MODULE}.LocalFileConnector", return_value=connector_mock):
+        with patch(f"{TASKS_MODULE}.HNYDAQDManagedFileConnector", return_value=connector_mock):
             process_user_file_impl(
                 user_file_id=str(uf.id),
                 tenant_id="test-tenant",
@@ -301,7 +301,7 @@ class TestProcessImplBranching:
         connector_mock = MagicMock()
         connector_mock.load_from_state.return_value = [_make_documents(["hello"])]
 
-        with patch(f"{TASKS_MODULE}.LocalFileConnector", return_value=connector_mock):
+        with patch(f"{TASKS_MODULE}.HNYDAQDManagedFileConnector", return_value=connector_mock):
             process_user_file_impl(
                 user_file_id=str(uf.id),
                 tenant_id="test-tenant",
@@ -331,7 +331,7 @@ class TestProcessImplBranching:
         connector_mock.load_from_state.return_value = [_make_documents(["content"])]
 
         with (
-            patch(f"{TASKS_MODULE}.LocalFileConnector", return_value=connector_mock),
+            patch(f"{TASKS_MODULE}.HNYDAQDManagedFileConnector", return_value=connector_mock),
             patch(f"{LLM_FACTORY_MODULE}.get_default_llm"),
             patch(
                 f"{LLM_FACTORY_MODULE}.get_llm_tokenizer_encode_func",
