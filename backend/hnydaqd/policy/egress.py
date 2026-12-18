@@ -83,3 +83,12 @@ def external_tools_blocked(*, user_id: str, llm_provider: str) -> bool:
         ceiling.value,
     )
     return mode == MODE_ENFORCE
+
+
+def tool_removed_by_egress_guard(blocked: bool, tool_name: str) -> bool:
+    """Fail-closed: when external tools are blocked for this turn, the
+    tool is removed.
+    The name is accepted so the call sites stay readable. It does not
+    relax the decision.
+    """
+    return blocked
