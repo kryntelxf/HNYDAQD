@@ -937,7 +937,7 @@ class SearchTool(Tool):
             )
 
         providers = [llm_provider_name(self.llm), *client]
-        if self._selection_llm_factory is not None:
+        if chunks and self._selection_llm_factory is not None:
             resolve = resolve_selection or self._once_selection_resolver()
             providers.append(llm_provider_name(resolve()))
         # The hosted decision model also receives chunk text for reranking.
