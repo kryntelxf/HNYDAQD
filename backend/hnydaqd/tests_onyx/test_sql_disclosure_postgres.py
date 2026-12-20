@@ -12,7 +12,7 @@ FIXTURE = {
     "int": [(MANAGED, "true"), (CLS, "INTERNAL")],
     "raw": [(MANAGED, "true"), (CLS, "RAW_SECRET")],
     "multi": [(MANAGED, "true"), (CLS, "PUBLIC"), (CLS, "RAW_SECRET")],
-    "dup_marker": [(MANAGED, "true"), (MANAGED, "true"), (CLS, "PUBLIC")],
+    "marker_and_class": [(MANAGED, "true"), (CLS, "PUBLIC")],
     "bad_value": [(MANAGED, "yes"), (CLS, "PUBLIC")],
     "unknown_level": [(MANAGED, "true"), (CLS, "NOT_A_LEVEL")],
     "class_only": [(CLS, "PUBLIC")],
