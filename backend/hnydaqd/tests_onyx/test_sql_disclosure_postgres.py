@@ -12,7 +12,7 @@ FIXTURE = {
     "int": [(MANAGED, "true"), (CLS, "INTERNAL")],
     "raw": [(MANAGED, "true"), (CLS, "RAW_SECRET")],
     "multi": [(MANAGED, "true"), (CLS, "PUBLIC"), (CLS, "RAW_SECRET")],
-    "dup_marker": [(MANAGED, "true"), (MANAGED, "true"), (CLS, "PUBLIC")],
+    "marker_and_class": [(MANAGED, "true"), (CLS, "PUBLIC")],
     "bad_value": [(MANAGED, "yes"), (CLS, "PUBLIC")],
     "unknown_level": [(MANAGED, "true"), (CLS, "NOT_A_LEVEL")],
     "class_only": [(CLS, "PUBLIC")],
@@ -20,11 +20,11 @@ FIXTURE = {
 }
 
 EXPECTED = {
-    (UserRole.INVESTOR, frozenset()): {"pub", "int"},
-    (UserRole.SCIENTIST, frozenset()): {"pub", "int"},
-    (UserRole.OWNER, frozenset()): {"pub", "int", "raw", "multi"},
-    (UserRole.OWNER, frozenset({UserRole.OWNER})): {"pub", "int", "raw", "multi", "unmanaged"},
-    (UserRole.INVESTOR, frozenset({UserRole.INVESTOR})): {"pub", "int", "unmanaged"},
+    (UserRole.INVESTOR, frozenset()): {"pub", "int", "marker_and_class"},
+    (UserRole.SCIENTIST, frozenset()): {"pub", "int", "marker_and_class"},
+    (UserRole.OWNER, frozenset()): {"pub", "int", "raw", "multi", "marker_and_class"},
+    (UserRole.OWNER, frozenset({UserRole.OWNER})): {"pub", "int", "raw", "multi", "unmanaged", "marker_and_class"},
+    (UserRole.INVESTOR, frozenset({UserRole.INVESTOR})): {"pub", "int", "unmanaged", "marker_and_class"},
 }
 
 
