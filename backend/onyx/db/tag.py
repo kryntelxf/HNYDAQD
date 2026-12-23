@@ -217,6 +217,9 @@ def find_tags(
         restricted = restricted.where(~disclosable_clause_fn(Document))
         query = query.where(~restricted.exists())
 
+    # HNYDAQD: control keys are internal metadata, never returned to users
+    query = query.where(~Tag.tag_key.startswith("hnydaqd."))
+
     if tag_key_prefix or tag_value_prefix:
         conditions = []
         if tag_key_prefix:
