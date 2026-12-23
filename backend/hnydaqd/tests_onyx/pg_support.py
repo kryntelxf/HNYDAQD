@@ -82,7 +82,7 @@ def reset(db) -> None:
 
 
 def seed_base(db) -> dict:
-    """One connector, credential, and public ACTIVE pair. Returns their ids."""
+    """One connector, credential, and SYNC ACTIVE pair. Returns their ids."""
     from onyx.configs.constants import DocumentSource
     from onyx.connectors.models import InputType
     from onyx.db.enums import AccessType, ConnectorCredentialPairStatus, ProcessingMode
@@ -115,7 +115,7 @@ def seed_base(db) -> dict:
         status=ConnectorCredentialPairStatus.ACTIVE,
         connector_id=connector.id,
         credential_id=credential.id,
-        access_type=AccessType.PUBLIC,
+        access_type=AccessType.SYNC,  # <--- PERUBAHAN: PUBLIC -> SYNC
         processing_mode=ProcessingMode.REGULAR,
         in_repeated_error_state=False,
         total_docs_indexed=0,
