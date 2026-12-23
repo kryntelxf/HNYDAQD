@@ -106,7 +106,7 @@ def test_response_exposes_no_total_count(db, monkeypatch) -> None:
     monkeypatch.delenv(UNCLASSIFIED_ROLES_ENV, raising=False)
     response = _page(db, db["busy"])
     assert set(response.model_dump().keys()) == {
-        "documents", "next_cursor", "sort_field", "sort_direction", "folder_position",
+        "documents", "next_cursor", "page_size", "sort_field", "sort_direction", "folder_position",
     }
 
 
