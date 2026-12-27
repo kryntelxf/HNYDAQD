@@ -1,19 +1,28 @@
 """Runtime tests for the HNYDAQD status API on the real Onyx application.
 
-Every test builds a fresh app through the same resolver production uses
-(backend/onyx/main.py, served app, fetch_versioned_implementation).
+Each scenario that builds the Onyx app runs in its own Python process. Onyx
+registers Prometheus metrics in a global registry when get_application() runs,
+so a second build in one process fails with a duplicated-timeseries error.
+The pytest process itself never builds the app.
 
-Identity: tests T4 and T5 replace only `current_user`. The real
-`require_permission` dependency still runs. T3 replaces nothing.
+Identity: scenarios that replace `current_user` replace nothing else. The real
+`require_permission` dependency still runs. Scenarios without an override use
+the real authentication chain.
 """
 
 from __future__ import annotations
 
+import json
+import os
+import subprocess
+import sys
+import tempfile
 import uuid
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
-import pytest
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
@@ -51,6 +60,15 @@ EXPECTED_CONTROL_KEYS = {
     "sandbox_treated_as_external",
     "craft_enabled",
 }
+CANARY_PATH_TEXT = "CANARY-audit-path-7f3a"
+RESULT_MARKER = "HNYDAQD_RUNTIME_RESULT="
+BACKEND_DIR = Path(__file__).resolve().parents[2]
+SCENARIO_TIMEOUT_SECONDS = 300
+
+
+# ---------------------------------------------------------------------------
+# Child-process side: each scenario builds at most one app in its own process.
+# ---------------------------------------------------------------------------
 
 
 def _build_app() -> FastAPI:
@@ -84,8 +102,164 @@ def _user(permissions: list[str]) -> User:
     )
 
 
-def _replace_identity(app: FastAPI, user: User) -> None:
-    app.dependency_overrides[current_user] = lambda: user
+def _override_identity(app: FastAPI, user: User | None, calls: list[str]) -> None:
+    """Replace only the identity source. `None` makes the identity raise."""
+
+    def _identity() -> User:
+        calls.append("identity")
+        if user is None:
+            raise RuntimeError("forced identity failure")
+        return user
+
+    app.dependency_overrides[current_user] = _identity
+
+
+def _response_view(response: Any) -> dict[str, Any]:
+    is_json = response.headers.get("content-type", "").startswith("application/json")
+    return {
+        "status_code": response.status_code,
+        "text": response.text,
+        "json": response.json() if is_json else None,
+    }
+
+
+def _scenario_control() -> dict[str, Any]:
+    routes = _status_routes(_build_app())
+    guards: list[str] = []
+    if routes:
+        for dep in routes[0].dependencies:
+            guards.append(
+                dep.dependency._required_permission.name  # ty: ignore[unresolved-attribute]
+            )
+    return {"route_count": len(routes), "guard_permissions": guards}
+
+
+def _scenario_mount_failure() -> dict[str, Any]:
+    def _broken_dependency() -> Any:
+        raise RuntimeError("forced dependency construction failure")
+
+    error_log = MagicMock()
+    mount_module._admin_dependency = _broken_dependency
+    mount_module.logger = error_log
+
+    app = _build_app()
+    response = TestClient(app).get(STATUS_PATH)
+    return {
+        "error_log_calls": error_log.error.call_count,
+        "route_count": len(_status_routes(app)),
+        "status_code": response.status_code,
+    }
+
+
+def _scenario_identity_failure(reraise: bool) -> dict[str, Any]:
+    calls: list[str] = []
+    app = _build_app()
+    _override_identity(app, None, calls)
+
+    if reraise:
+        try:
+            TestClient(app).get(STATUS_PATH)
+        except RuntimeError as exc:
+            return {
+                "identity_calls": len(calls),
+                "exception_type": type(exc).__name__,
+                "exception_message": str(exc),
+                "status_code": None,
+                "text": "",
+            }
+        return {
+            "identity_calls": len(calls),
+            "exception_type": None,
+            "exception_message": None,
+            "status_code": None,
+            "text": "",
+        }
+
+    response = TestClient(app, raise_server_exceptions=False).get(STATUS_PATH)
+    return {
+        "identity_calls": len(calls),
+        "exception_type": None,
+        "exception_message": None,
+        **_response_view(response),
+    }
+
+
+def _scenario_anonymous() -> dict[str, Any]:
+    app = _build_app()
+    client = TestClient(app, raise_server_exceptions=False)
+    no_token = client.get(STATUS_PATH)
+    malformed = client.get(
+        STATUS_PATH, headers={"Authorization": "Bearer not-a-valid-token"}
+    )
+    return {
+        "override_count": len(app.dependency_overrides),
+        "no_token": _response_view(no_token),
+        "malformed": _response_view(malformed),
+    }
+
+
+def _scenario_non_admin() -> dict[str, Any]:
+    calls: list[str] = []
+    app = _build_app()
+    _override_identity(app, _user([Permission.READ_SEARCH.value]), calls)
+    response = TestClient(app, raise_server_exceptions=False).get(STATUS_PATH)
+    return {"identity_calls": len(calls), **_response_view(response)}
+
+
+def _scenario_admin(with_canary_sink: bool) -> dict[str, Any]:
+    calls: list[str] = []
+    if with_canary_sink:
+        canary_file = Path(tempfile.mkdtemp()) / f"{CANARY_PATH_TEXT}.jsonl"
+        status_module.default_audit_sink = AuditSink(persist_path=str(canary_file))
+
+    app = _build_app()
+    _override_identity(app, _user([Permission.FULL_ADMIN_PANEL_ACCESS.value]), calls)
+    response = TestClient(app, raise_server_exceptions=False).get(STATUS_PATH)
+    return {"identity_calls": len(calls), **_response_view(response)}
+
+
+SCENARIOS: dict[str, Callable[[], dict[str, Any]]] = {
+    "control": _scenario_control,
+    "mount_failure": _scenario_mount_failure,
+    "identity_failure": lambda: _scenario_identity_failure(reraise=False),
+    "identity_failure_reraise": lambda: _scenario_identity_failure(reraise=True),
+    "anonymous": _scenario_anonymous,
+    "non_admin": _scenario_non_admin,
+    "admin": lambda: _scenario_admin(with_canary_sink=False),
+    "admin_canary": lambda: _scenario_admin(with_canary_sink=True),
+}
+
+
+# ---------------------------------------------------------------------------
+# Parent (pytest) side: run one scenario per process and assert on its data.
+# ---------------------------------------------------------------------------
+
+
+def _run_scenario(name: str) -> dict[str, Any]:
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(
+        part for part in [str(BACKEND_DIR), env.get("PYTHONPATH", "")] if part
+    )
+    completed = subprocess.run(
+        [sys.executable, str(Path(__file__).resolve()), name],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=SCENARIO_TIMEOUT_SECONDS,
+        check=False,
+    )
+    result_lines = [
+        line
+        for line in completed.stdout.splitlines()
+        if line.startswith(RESULT_MARKER)
+    ]
+    assert completed.returncode == 0 and len(result_lines) == 1, (
+        f"scenario {name} did not finish: rc={completed.returncode}\n"
+        f"stdout tail:\n{completed.stdout[-2000:]}\n"
+        f"stderr tail:\n{completed.stderr[-4000:]}"
+    )
+    data: dict[str, Any] = json.loads(result_lines[0][len(RESULT_MARKER) :])
+    return data
 
 
 def test_app_resolution_matches_production() -> None:
@@ -99,106 +273,65 @@ def test_app_resolution_matches_production() -> None:
 
 def test_t1_control_route_registered_with_admin_guard_on_normal_build() -> None:
     """Control for T1: on a normal build the route exists and is guarded."""
-    routes = _status_routes(_build_app())
-    assert len(routes) == 1
-    assert any(
-        dep.dependency._required_permission  # ty: ignore[unresolved-attribute]
-        is Permission.FULL_ADMIN_PANEL_ACCESS
-        for dep in routes[0].dependencies
-    )
+    result = _run_scenario("control")
+    assert result["route_count"] == 1
+    assert result["guard_permissions"] == ["FULL_ADMIN_PANEL_ACCESS"]
 
 
-def test_t1_mount_time_failure_leaves_route_unregistered(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_t1_mount_time_failure_leaves_route_unregistered() -> None:
     """T1: dependency construction fails during get_application()."""
-
-    def _broken_dependency() -> Any:
-        raise RuntimeError("forced dependency construction failure")
-
-    error_log = MagicMock()
-    monkeypatch.setattr(mount_module, "_admin_dependency", _broken_dependency)
-    monkeypatch.setattr(mount_module, "logger", error_log)
-
-    app = _build_app()
-
+    result = _run_scenario("mount_failure")
     # The error log proves the real mount path ran and failed closed.
-    error_log.error.assert_called_once()
-    assert _status_routes(app) == []
-    response = TestClient(app).get(STATUS_PATH)
-    assert response.status_code == 404
+    assert result["error_log_calls"] == 1
+    assert result["route_count"] == 0
+    assert result["status_code"] == 404
 
 
 def test_t2_request_time_failure_fails_closed() -> None:
-    """T2: the identity dependency raises while handling a request."""
-
-    def _broken_identity() -> Any:
-        raise RuntimeError("forced identity failure")
-
-    app = _build_app()
-    app.dependency_overrides[current_user] = _broken_identity
-
-    response = TestClient(app, raise_server_exceptions=False).get(STATUS_PATH)
-
-    assert response.status_code == 500
-    assert "total_events" not in response.text
-    assert "integrity_ok" not in response.text
+    """T2: the identity dependency raises; the request is refused, not served."""
+    result = _run_scenario("identity_failure")
+    # identity_calls == 1 proves the failing identity itself produced the 500.
+    assert result["identity_calls"] == 1
+    assert result["status_code"] == 500
+    assert "total_events" not in result["text"]
+    assert "integrity_ok" not in result["text"]
 
 
 def test_t2_request_time_failure_reraises_in_default_client() -> None:
     """T2 (documented behaviour): default TestClient re-raises the exception."""
-
-    def _broken_identity() -> Any:
-        raise RuntimeError("forced identity failure")
-
-    app = _build_app()
-    app.dependency_overrides[current_user] = _broken_identity
-
-    with pytest.raises(RuntimeError, match="forced identity failure"):
-        TestClient(app).get(STATUS_PATH)
+    result = _run_scenario("identity_failure_reraise")
+    assert result["identity_calls"] == 1
+    assert result["exception_type"] == "RuntimeError"
+    assert result["exception_message"] == "forced identity failure"
 
 
-def test_t3_anonymous_request_rejected_by_real_authentication() -> None:
-    """T3: no override. The real authentication chain must reject the request."""
-    response = TestClient(_build_app(), raise_server_exceptions=False).get(
-        STATUS_PATH
-    )
+def test_t3_anonymous_requests_rejected_by_real_authentication() -> None:
+    """T3: no override. The real authentication chain must refuse both requests.
 
-    assert response.status_code in (401, 403)
-    assert "total_events" not in response.text
-
-
-def test_t3_malformed_token_rejected_by_real_authentication() -> None:
-    """T3: a bearer token that is not valid. No override."""
-    response = TestClient(_build_app(), raise_server_exceptions=False).get(
-        STATUS_PATH,
-        headers={"Authorization": "Bearer not-a-valid-token"},
-    )
-
-    assert response.status_code in (401, 403)
-    assert "total_events" not in response.text
+    This proves rejection of anonymous and malformed tokens only. It does not
+    prove that a valid token is accepted.
+    """
+    result = _run_scenario("anonymous")
+    assert result["override_count"] == 0
+    for key in ("no_token", "malformed"):
+        assert result[key]["status_code"] in (401, 403)
+        assert "total_events" not in result[key]["text"]
 
 
 def test_t4_non_admin_rejected_by_real_permission_check() -> None:
     """T4: identity replaced; the real require_permission check still runs."""
-    app = _build_app()
-    _replace_identity(app, _user([Permission.READ_SEARCH.value]))
-
-    response = TestClient(app, raise_server_exceptions=False).get(STATUS_PATH)
-
-    assert response.status_code == 403
-    assert "total_events" not in response.text
+    result = _run_scenario("non_admin")
+    assert result["identity_calls"] == 1
+    assert result["status_code"] == 403
+    assert "total_events" not in result["text"]
 
 
 def test_t5_admin_receives_exact_schema() -> None:
     """T5: admin identity; the response schema is checked strictly."""
-    app = _build_app()
-    _replace_identity(app, _user([Permission.FULL_ADMIN_PANEL_ACCESS.value]))
-
-    response = TestClient(app).get(STATUS_PATH)
-
-    assert response.status_code == 200
-    body = response.json()
+    result = _run_scenario("admin")
+    assert result["identity_calls"] == 1
+    assert result["status_code"] == 200
+    body = result["json"]
     assert set(body) == EXPECTED_TOP_KEYS
     assert set(body["audit"]) == EXPECTED_AUDIT_KEYS
     assert body["controls"] is not None
@@ -209,20 +342,15 @@ def test_t5_admin_receives_exact_schema() -> None:
         assert set(item) == {"provider", "max_classification"}
 
 
-def test_t6_response_does_not_expose_audit_path(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
-) -> None:
+def test_t6_response_does_not_expose_audit_path() -> None:
     """T6: a canary persistence path must not appear in the real response."""
-    canary = "CANARY-audit-path-7f3a"
-    sink = AuditSink(persist_path=str(tmp_path / f"{canary}.jsonl"))
-    monkeypatch.setattr(status_module, "default_audit_sink", sink)
-
-    app = _build_app()
-    _replace_identity(app, _user([Permission.FULL_ADMIN_PANEL_ACCESS.value]))
-
-    response = TestClient(app).get(STATUS_PATH)
-
-    assert response.status_code == 200
+    result = _run_scenario("admin_canary")
+    assert result["identity_calls"] == 1
+    assert result["status_code"] == 200
     # Proves the canary sink was the one reported, so the check is meaningful.
-    assert response.json()["audit"]["persistent"] is True
-    assert canary not in response.text
+    assert result["json"]["audit"]["persistent"] is True
+    assert CANARY_PATH_TEXT not in result["text"]
+
+
+if __name__ == "__main__":
+    print(RESULT_MARKER + json.dumps(SCENARIOS[sys.argv[1]]()), flush=True)
