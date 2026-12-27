@@ -62,6 +62,23 @@ def external_tools_blocked(*, user_id: str, llm_provider: str) -> bool:
     if CLASSIFICATION_RANK[ceiling] <= CLASSIFICATION_RANK[ClassificationLevel.INTERNAL]:
         return False  # model can never hold sensitive context
     if _acknowledged():
+        # Operator override keeps tools on a private turn. It must leave a trace:
+        # before this change it returned silently.
+        default_audit_sink.record(
+            event_type=AuditEventType.EXTERNAL_TOOL_OVERRIDE,
+            actor_id=user_id,
+            details={
+                "purpose": "external_tool_egress",
+                "provider": llm_provider,
+                "provider_ceiling": ceiling.value,
+                "env": ALLOW_EXTERNAL_TOOLS_ENV,
+            },
+        )
+        logger.warning(
+            "HNYDAQD egress override active: external tools kept for provider %s (ceiling %s)",
+            llm_provider,
+            ceiling.value,
+        )
         return False
 
     default_audit_sink.record(
