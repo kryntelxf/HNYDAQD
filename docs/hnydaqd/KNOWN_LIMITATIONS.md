@@ -4,11 +4,8 @@ For acquirers and auditors. This lists what is not done and what is not proven.
 
 ## Not proven
 
-- **No runtime proof against Onyx.** CI installs only a few Python packages and
-  runs `backend/hnydaqd/tests/`. Onyx is not installed, so the Onyx integration
-  points (SearchTool, OpenURLTool, tool constructor, renderer, connector runner,
-  embedder, chat turn preparation, chunk-info API) are not executed by CI. They
-  have only been compile-checked.
+- **No full integration proof.** The `final-hnydaqd` workflow installs a limited set of Python packages and runs the HNYDAQD unit tests. The `hnydaqd-onyx-integration` and `hnydaqd-sql-postgres` workflows install Onyx backend dependencies and execute Onyx source code through `PYTHONPATH=./backend`. Onyx is not installed as an editable Python package. Integration tests under `tests_onyx` are executed by CI.
+  Not every HNYDAQD integration point has been individually mapped to an executed test. Therefore, complete integration coverage has not been established.
 - **Index metadata roundtrip** (`hnydaqd.*` keys surviving storage and retrieval).
   Onyx's own encode/decode functions are exercised in CI (`tests_onyx`), and code
   reading shows the OpenSearch search excludes only vector fields from `_source`
@@ -19,6 +16,8 @@ For acquirers and auditors. This lists what is not done and what is not proven.
   instance. If it fails, users are demoted to INVESTOR, never promoted.
 - Defaults of the disclosure ledger (50 documents, 500 chunks per hour) are
   guesses, not calibrated.
+- **Security status API.** The HNYDAQD Security Status API is mounted into the Onyx application at `/hnydaqd/status` (with `API_PREFIX` applied when configured). Access requires `FULL_ADMIN_PANEL_ACCESS`. If the permission dependency cannot be constructed, the router is not mounted and an error is logged.
+  The code-level mounting path is verified. Runtime reachability through the actual Onyx application has not yet been verified. Dashboard UI availability is not verified.
 
 ## Not implemented
 
@@ -38,7 +37,6 @@ For acquirers and auditors. This lists what is not done and what is not proven.
   API replicas or uvicorn workers splits the state: ledger budgets multiply and
   the DLP registry may miss content retrieved by another replica. Shared storage
   is not implemented.
-- **Security status API/dashboard** are not mounted in Onyx.
 - **MFA/SSO** beyond what Onyx provides; KMS/HSM; malware scanning on ingestion;
   per-tenant key separation; export gating; step-up authorization; anomaly
   detection.
