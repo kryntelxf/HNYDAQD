@@ -17,6 +17,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import traceback
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -184,17 +185,45 @@ def _scenario_identity_failure(reraise: bool) -> dict[str, Any]:
     }
 
 
+def _request_capturing_errors(
+    app: FastAPI, headers: dict[str, str]
+) -> dict[str, Any]:
+    """Send one request with server exceptions re-raised, and record them.
+
+    A returned response gives a status code. A raised exception is recorded
+    with its type, message and the last traceback lines. Nothing is swallowed.
+    Request headers are never recorded.
+    """
+    try:
+        response = TestClient(app).get(STATUS_PATH, headers=headers)
+    except Exception as exc:  # noqa: BLE001 - diagnostic capture, recorded below
+        frames = traceback.format_exception(type(exc), exc, exc.__traceback__)
+        return {
+            "status_code": None,
+            "text": "",
+            "exception_type": type(exc).__name__,
+            "exception_message": str(exc)[:500],
+            "traceback_tail": "".join(frames)[-6000:],
+        }
+    return {
+        "status_code": response.status_code,
+        "text": response.text,
+        "exception_type": None,
+        "exception_message": None,
+        "traceback_tail": None,
+    }
+
+
 def _scenario_anonymous() -> dict[str, Any]:
     app = _build_app()
-    client = TestClient(app, raise_server_exceptions=False)
-    no_token = client.get(STATUS_PATH)
-    malformed = client.get(
-        STATUS_PATH, headers={"Authorization": "Bearer not-a-valid-token"}
+    no_token = _request_capturing_errors(app, headers={})
+    malformed = _request_capturing_errors(
+        app, headers={"Authorization": "Bearer not-a-valid-token"}
     )
     return {
         "override_count": len(app.dependency_overrides),
-        "no_token": _response_view(no_token),
-        "malformed": _response_view(malformed),
+        "no_token": no_token,
+        "malformed": malformed,
     }
 
 
@@ -314,8 +343,13 @@ def test_t3_anonymous_requests_rejected_by_real_authentication() -> None:
     result = _run_scenario("anonymous")
     assert result["override_count"] == 0
     for key in ("no_token", "malformed"):
-        assert result[key]["status_code"] in (401, 403)
-        assert "total_events" not in result[key]["text"]
+        entry = result[key]
+        assert entry["status_code"] in (401, 403), (
+            f"{key}: status={entry['status_code']} "
+            f"exception={entry['exception_type']}: {entry['exception_message']}\n"
+            f"{entry['traceback_tail']}"
+        )
+        assert "total_events" not in entry["text"]
 
 
 def test_t4_non_admin_rejected_by_real_permission_check() -> None:
