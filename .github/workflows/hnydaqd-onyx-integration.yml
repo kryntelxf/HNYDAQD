@@ -24,9 +24,34 @@ jobs:
     env:
       PYTHONPATH: ./backend
       DISABLE_TELEMETRY: "true"
+      REDIS_HOST: localhost
+      REDIS_PORT: "6379"
+      # Compose interpolates this into the dev override's published port.
+      # Result: 127.0.0.1:6379:6379 (loopback only).
+      REDIS_HOST_PORT: "127.0.0.1:6379"
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
+
+      - name: Start Redis (official compose service only)
+        working-directory: deployment/docker_compose
+        run: >-
+          docker compose -f docker-compose.yml -f docker-compose.dev.yml
+          up -d --wait cache
+
+      - name: Wait until Redis answers PING
+        working-directory: deployment/docker_compose
+        run: |
+          for attempt in $(seq 1 30); do
+            if docker compose -f docker-compose.yml -f docker-compose.dev.yml \
+                exec -T cache redis-cli ping | grep -q PONG; then
+              echo "Redis ready"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Redis did not become ready" >&2
+          exit 1
 
       - name: Set up Python 3.13
         uses: actions/setup-python@v6
