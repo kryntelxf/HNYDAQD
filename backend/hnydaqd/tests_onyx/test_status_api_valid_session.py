@@ -24,6 +24,7 @@ from typing import Any
 from fastapi import FastAPI
 from fastapi_users.password import PasswordHelper
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
 from onyx.auth.permissions import get_effective_permissions
@@ -32,7 +33,7 @@ from onyx.auth.users import TenantAwareRedisStrategy
 from onyx.configs.app_configs import APP_API_PREFIX
 from onyx.db.engine.sql_engine import SqlEngine, get_session_with_current_tenant
 from onyx.db.enums import AccountType, Permission
-from onyx.db.models import User
+from onyx.db.models import User, User__UserGroup
 from onyx.db.users import assign_user_to_default_groups__no_commit
 from onyx.redis.redis_pool import get_async_redis_connection
 from onyx.utils.variable_functionality import fetch_versioned_implementation
@@ -204,9 +205,18 @@ async def _run_flow() -> dict[str, Any]:
                 )
         for user in created:
             try:
+                # Same order as delete_user_from_db__no_commit (onyx/db/users.py):
+                # memberships first, then the user. The migrated schema has no
+                # ON DELETE CASCADE on user__user_group.user_id. One commit, so a
+                # failure leaves both rows in place.
                 with get_session_with_current_tenant() as session:
                     db_user = session.get(User, user.id)
                     if db_user is not None:
+                        session.execute(
+                            delete(User__UserGroup).where(
+                                User__UserGroup.user_id == user.id
+                            )
+                        )
                         session.delete(db_user)
                         session.commit()
             except Exception as exc:  # noqa: BLE001 - recorded, fails the test
