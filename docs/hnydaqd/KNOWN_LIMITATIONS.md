@@ -75,6 +75,11 @@ For acquirers and auditors. This lists what is not done and what is not proven.
   external providers until the operator changes the classification or provider.
 - On private or enterprise-safe models, external tools are removed unless the
   operator acknowledges the risk.
+- **Residual audit-persistence risk (accepted, SD-011 option A).** If the audit
+  file cannot be written, an operator override still keeps external tools
+  (requests are never blocked by audit failures). The `EXTERNAL_TOOL_OVERRIDE`
+  record then exists only in memory and is lost on restart. The failure is logged
+  at ERROR and counted in `persist_failures`, but no automatic alert exists.
 - Use `HNYDAQD_RETRIEVAL_GATE=audit` to observe impact before enforcing.
 
 ## Remediasi dan Risiko Terbuka (B1 & B2)
