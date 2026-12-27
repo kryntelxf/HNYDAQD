@@ -29,15 +29,19 @@ jobs:
       # Compose interpolates this into the dev override's published port.
       # Result: 127.0.0.1:6379:6379 (loopback only).
       REDIS_HOST_PORT: "127.0.0.1:6379"
+      POSTGRES_HOST: 127.0.0.1
+      POSTGRES_PORT: "5432"
+      # Same loopback-only pattern for PostgreSQL: 127.0.0.1:5432:5432.
+      POSTGRES_HOST_PORT: "127.0.0.1:5432"
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
 
-      - name: Start Redis (official compose service only)
+      - name: Start PostgreSQL and Redis (official compose services only)
         working-directory: deployment/docker_compose
         run: >-
           docker compose -f docker-compose.yml -f docker-compose.dev.yml
-          up -d --wait cache
+          up -d --wait relational_db cache
 
       - name: Wait until Redis answers PING
         working-directory: deployment/docker_compose
@@ -65,6 +69,10 @@ jobs:
             -r backend/requirements/default.txt \
             -r backend/requirements/dev.txt \
             -r backend/requirements/ee.txt
+
+      - name: Run Alembic migrations (seeds default groups)
+        working-directory: backend
+        run: alembic upgrade head
 
       - name: Isolated HNYDAQD tests (with Onyx installed)
         run: python -m pytest -c backend/hnydaqd/pytest.ini --rootdir=backend/hnydaqd -v backend/hnydaqd/tests
