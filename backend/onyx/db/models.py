@@ -3614,6 +3614,9 @@ class ChatResponseCheckpoint(Base):
     ownership_version: Mapped[int] = mapped_column(
         BigInteger, default=0, server_default="0"
     )
+    # HNYDAQD execution epoch: DB-side fence for ownership takeover. NULL until
+    # the fencing change writes it.
+    execution_epoch: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     state: Mapped[dict[str, JsonValue]] = mapped_column(PGJSONB)
     # The foreground child runs that the parked run waits for, by response ID,
     # so finding resumable runs reads no state.
@@ -3714,6 +3717,11 @@ class ChatMessage(Base):
     response_failure: Mapped[RunFailure | None] = mapped_column(
         PydanticType(RunFailure, sanitize_strings=True), nullable=True
     )
+    # HNYDAQD release state. NULL means unknown: fail-closed in protected
+    # context. Values are validated in hnydaqd.policy.release_state, not by a
+    # DB CHECK. Lengths match the longest enum value.
+    protection_class: Mapped[str | None] = mapped_column(String(19), nullable=True)
+    release_status: Mapped[str | None] = mapped_column(String(9), nullable=True)
     invoking_tool_call_id: Mapped[int | None] = mapped_column(
         Integer, nullable=True, index=True
     )

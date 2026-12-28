@@ -1,0 +1,86 @@
+"""Tests for release state predicates (Stage B1).
+
+These tests check the decisions recorded for B1: fail-closed defaults,
+strictest-input classification, and read denial for HELD, DISCARDED, and
+unknown content in protected context.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from hnydaqd.config import ClassificationLevel
+from hnydaqd.policy.release_state import (
+    ReleaseStatus,
+    effective_class,
+    effective_release,
+    most_restrictive,
+    read_allowed,
+)
+
+
+def test_missing_classification_is_raw_secret() -> None:
+    assert effective_class(None) is ClassificationLevel.RAW_SECRET
+
+
+def test_missing_release_status_is_held() -> None:
+    assert effective_release(None) is ReleaseStatus.HELD
+
+
+def test_output_takes_the_strictest_input_class() -> None:
+    result = most_restrictive(
+        [ClassificationLevel.PUBLIC, ClassificationLevel.CONFIDENTIAL]
+    )
+    assert result is ClassificationLevel.CONFIDENTIAL
+
+
+def test_unknown_input_never_downgrades_output() -> None:
+    result = most_restrictive([ClassificationLevel.PUBLIC, None])
+    assert result is ClassificationLevel.RAW_SECRET
+
+
+def test_empty_input_is_rejected() -> None:
+    with pytest.raises(ValueError):
+        most_restrictive([])
+
+
+@pytest.mark.parametrize("status", [ReleaseStatus.HELD, ReleaseStatus.DISCARDED, None])
+def test_held_discarded_and_unknown_content_is_denied_in_protected_context(
+    status: ReleaseStatus | None,
+) -> None:
+    assert not read_allowed(
+        protected_context=True,
+        protection_class=ClassificationLevel.CONFIDENTIAL,
+        release_status=status,
+        has_clearance=True,
+    )
+
+
+def test_released_content_needs_known_class_and_clearance() -> None:
+    assert read_allowed(
+        protected_context=True,
+        protection_class=ClassificationLevel.CONFIDENTIAL,
+        release_status=ReleaseStatus.RELEASED,
+        has_clearance=True,
+    )
+    assert not read_allowed(
+        protected_context=True,
+        protection_class=ClassificationLevel.CONFIDENTIAL,
+        release_status=ReleaseStatus.RELEASED,
+        has_clearance=False,
+    )
+    assert not read_allowed(
+        protected_context=True,
+        protection_class=None,
+        release_status=ReleaseStatus.RELEASED,
+        has_clearance=True,
+    )
+
+
+def test_outside_protected_context_predicate_does_not_restrict() -> None:
+    assert read_allowed(
+        protected_context=False,
+        protection_class=None,
+        release_status=None,
+        has_clearance=False,
+    )
