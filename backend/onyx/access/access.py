@@ -2,7 +2,8 @@ from collections.abc import Callable
 from typing import cast
 from uuid import UUID
 
-from sqlalchemy import and_, or_, select
+from hnydaqd.policy.release_state import ReleaseStatus
+from sqlalchemy import ColumnElement, and_, or_, select
 from sqlalchemy import cast as sa_cast
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import Session
@@ -289,10 +290,12 @@ def user_can_access_chat_file(file_id: str, user: User, db_session: Session) -> 
         .where(ChatMessage.files.op("@>")([{"id": file_id}]))
         .where(
             or_(
-                ChatSession.user_id == user.id,
+                and_(ChatSession.user_id == user.id, _released_message_condition()),
                 and_(
                     ChatSession.shared_status == ChatSessionSharedStatus.PUBLIC,
                     ChatSession.deleted.is_(False),
+                    # Protected sessions are never readable through a share (B5).
+                    ChatSession.protected_context.is_(False),
                 ),
             )
         )
@@ -319,6 +322,18 @@ def user_can_access_chat_file(file_id: str, user: User, db_session: Session) -> 
     return _user_can_access_connector_file(file_id, user, db_session)
 
 
+def _released_message_condition() -> ColumnElement[bool]:
+    """A file's message is readable by its owner only when the session is not
+    protected or the message is stamped RELEASED (B5)."""
+    return or_(
+        ChatSession.protected_context.is_(False),
+        and_(
+            ChatMessage.protection_class.is_not(None),
+            ChatMessage.release_status == ReleaseStatus.RELEASED.value,
+        ),
+    )
+
+
 def _user_can_access_chat_image_gen_file(
     file_metadata: object, user: User, db_session: Session
 ) -> bool:
@@ -328,8 +343,9 @@ def _user_can_access_chat_image_gen_file(
         else None
     )
     if raw_session_id is None:
-        # Written before generated files were stamped with their session.
-        return True
+        # B5: closed. Files written before stamping were readable by any
+        # logged-in user. Behavior change recorded in plans/B5_CHANGE_RECORD.md.
+        return False
     try:
         chat_session_id = UUID(str(raw_session_id))
     except ValueError:
@@ -344,6 +360,7 @@ def _user_can_access_chat_image_gen_file(
                 and_(
                     ChatSession.shared_status == ChatSessionSharedStatus.PUBLIC,
                     ChatSession.deleted.is_(False),
+                    ChatSession.protected_context.is_(False),
                 ),
             )
         )

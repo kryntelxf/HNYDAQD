@@ -3,6 +3,7 @@ from typing import cast
 from uuid import UUID
 
 from hnydaqd.policy.onyx_gate import llm_provider_name
+from hnydaqd.policy.release_state import ALL_PROVIDERS_PROTECTED
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -426,7 +427,10 @@ def _construct_tools_impl(
                     ) from e
 
             # Handle Python/Code Interpreter Tool
-            elif tool_cls.__name__ == PythonTool.__name__:
+            # B5: no code execution for protected providers in the MVP.
+            elif (
+                tool_cls.__name__ == PythonTool.__name__ and not ALL_PROVIDERS_PROTECTED
+            ):
                 tool_dict[db_tool_model.id] = [
                     PythonTool(
                         tool_id=db_tool_model.id,
@@ -457,7 +461,8 @@ def _construct_tools_impl(
                 ]
 
         # Handle custom tools
-        elif db_tool_model.openapi_schema:
+        # B5: custom OpenAPI tools are off for protected providers in the MVP.
+        elif db_tool_model.openapi_schema and not ALL_PROVIDERS_PROTECTED:
             preference = openapi_preferences.get(db_tool_model.id)
             if preference is not None and not preference.enabled_in_chat:
                 continue
