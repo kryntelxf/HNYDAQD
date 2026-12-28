@@ -143,3 +143,29 @@ def history_readable(
         release_status=status,
         has_clearance=True,
     )
+
+
+def external_destination_readable(
+    protection_class: str | None,
+    release_status: str | None,
+    *,
+    session_protected: bool,
+) -> bool:
+    """Decide whether content may leave HNYDAQD for an external destination.
+
+    An external destination such as Slack has no clearance. Protected content
+    never goes there, even when RELEASED. Unprotected content keeps its current
+    behavior.
+    """
+    if not session_protected:
+        return True
+    parsed = _parse_stored(protection_class, release_status)
+    if parsed is None:
+        return False
+    klass, status = parsed
+    return read_allowed(
+        protected_context=True,
+        protection_class=klass,
+        release_status=status,
+        has_clearance=False,
+    )

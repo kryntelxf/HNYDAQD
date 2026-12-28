@@ -114,3 +114,18 @@ def test_history_readable_does_not_restrict_legacy_session() -> None:
     from hnydaqd.policy.release_state import history_readable
 
     assert history_readable(None, None, session_protected=False)
+
+
+def test_external_destination_denies_protected_content_even_when_released() -> None:
+    from hnydaqd.policy.release_state import external_destination_readable
+
+    assert not external_destination_readable(
+        "RAW_SECRET", "RELEASED", session_protected=True
+    )
+    assert not external_destination_readable(None, None, session_protected=True)
+
+
+def test_external_destination_keeps_unprotected_content_unchanged() -> None:
+    from hnydaqd.policy.release_state import external_destination_readable
+
+    assert external_destination_readable(None, None, session_protected=False)
