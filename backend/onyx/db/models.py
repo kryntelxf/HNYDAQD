@@ -3515,6 +3515,11 @@ class ChatSession(Base):
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     # This chat created by OnyxBot
     onyxbot_flow: Mapped[bool] = mapped_column(Boolean, default=False)
+    # HNYDAQD: sessions created after the B3 migration are protected. Older rows
+    # stay False and keep their current behavior.
+    protected_context: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
     # Pinned at creation, so a later setting change cannot alter a live
     # session. NULL is an ordinary chat and records normally. Of the incognito
     # modes only FULL_HISTORY writes conversation content into messages.

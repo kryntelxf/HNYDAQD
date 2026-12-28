@@ -48,6 +48,8 @@ class OnyxErrorCode(Enum):
     # An admin turned the feature off for this workspace; no credential
     # change re-enables it.
     FEATURE_DISABLED = ("FEATURE_DISABLED", 403)
+    # Protected session history holds content that is not readable there.
+    PROTECTED_CONTEXT_DENIED = ("PROTECTED_CONTEXT_DENIED", 403)
 
     # --------------------------------------------------------------------------
     # Validation / Bad Request (400)

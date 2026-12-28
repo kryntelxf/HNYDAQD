@@ -84,3 +84,33 @@ def test_outside_protected_context_predicate_does_not_restrict() -> None:
         release_status=None,
         has_clearance=False,
     )
+
+
+def test_stamp_is_most_restrictive_class_and_same_session_release() -> None:
+    from hnydaqd.policy.release_state import STAMP_PROTECTION, STAMP_STATUS
+
+    assert STAMP_PROTECTION is ClassificationLevel.RAW_SECRET
+    assert STAMP_STATUS is ReleaseStatus.RELEASED
+
+
+def test_history_readable_allows_stamped_message_in_protected_session() -> None:
+    from hnydaqd.policy.release_state import history_readable
+
+    assert history_readable("RAW_SECRET", "RELEASED", session_protected=True)
+
+
+def test_history_readable_denies_unstamped_or_held_message_in_protected_session() -> (
+    None
+):
+    from hnydaqd.policy.release_state import history_readable
+
+    assert not history_readable(None, None, session_protected=True)
+    assert not history_readable("RAW_SECRET", "HELD", session_protected=True)
+    assert not history_readable("RAW_SECRET", "DISCARDED", session_protected=True)
+    assert not history_readable("NOT_A_CLASS", "RELEASED", session_protected=True)
+
+
+def test_history_readable_does_not_restrict_legacy_session() -> None:
+    from hnydaqd.policy.release_state import history_readable
+
+    assert history_readable(None, None, session_protected=False)

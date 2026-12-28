@@ -97,3 +97,49 @@ def child_output_readable(
         release_status=status,
         has_clearance=has_clearance,
     )
+
+
+# Stage B3: messages written in a session get this stamp. No classifier exists
+# yet, so the stamp uses RAW_SECRET, which is the most restrictive class. A
+# stamp of RELEASED lets the same session read the message back. It grants no
+# clearance to other sessions, children, or outputs.
+STAMP_PROTECTION = ClassificationLevel.RAW_SECRET
+STAMP_STATUS = ReleaseStatus.RELEASED
+
+
+def _parse_stored(
+    protection_class: str | None, release_status: str | None
+) -> tuple[ClassificationLevel | None, ReleaseStatus | None] | None:
+    """Parse stored strings. Return None when a value is invalid."""
+    try:
+        klass = None if protection_class is None else ClassificationLevel(protection_class)
+        status = None if release_status is None else ReleaseStatus(release_status)
+    except ValueError:
+        return None
+    return klass, status
+
+
+def history_readable(
+    protection_class: str | None,
+    release_status: str | None,
+    *,
+    session_protected: bool,
+) -> bool:
+    """Decide whether a stored message may enter model history for its own session.
+
+    Outside a protected session, the predicate does not restrict. Inside one, a
+    message is readable only with a known class and RELEASED status. The reader
+    is the same session, so it has clearance.
+    """
+    if not session_protected:
+        return True
+    parsed = _parse_stored(protection_class, release_status)
+    if parsed is None:
+        return False
+    klass, status = parsed
+    return read_allowed(
+        protected_context=True,
+        protection_class=klass,
+        release_status=status,
+        has_clearance=True,
+    )
