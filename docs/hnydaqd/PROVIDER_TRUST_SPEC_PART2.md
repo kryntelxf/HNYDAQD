@@ -33,8 +33,8 @@ Sistem hanya mencocokkan entri. Sistem tidak membuktikan independensi. Satu admi
 - Pihak: pemilik register (9.2), minimal dua custodian register, dan approver. Custodian tidak boleh merangkap administrator aplikasi, dan tidak boleh menjadi approver untuk perubahan yang sama.
 - Bootstrap: dibuat lewat upacara yang didokumentasikan dan disaksikan. Hash register awal dicatat di sink.
 - Tambah kunci: pemilik register mengajukan, dua custodian menyetujui, perubahan dicatat di sink (protokol 7). Kunci baru berlaku setelah masa tunggu (usulan: nilai ditetapkan kemudian).
-- Rotasi: kunci baru ditambahkan lebih dulu, lalu kunci lama dicabut setelah periode tumpang tindih.
-- Cabut kunci: satu custodian boleh mencabut segera. Pencabutan hanya mengurangi kepercayaan, jadi satu pihak cukup. Pencabutan tetap dicatat.
+- Rotasi: kunci baru ditambahkan lebih dulu, lalu kunci lama dicabut setelah periode tumpang tindih. Waktu berlaku pencabutan kunci lama mengikuti butir 8 (OPEN).
+- Cabut kunci: satu custodian boleh mengajukan pencabutan. Pencabutan hanya mengurangi kepercayaan, jadi satu pihak cukup. Waktu berlaku pencabutan mengikuti butir 8 (OPEN). Pencabutan tetap dicatat.
 - Aplikasi membaca register lewat snapshot. Hash setiap snapshot dicatat di sink.
 - Batas: register berada di basis data yang bisa diakses administrator. Integritasnya bergantung pada hash di sink dan prosedur custodian. Ini risiko residual.
 
@@ -50,7 +50,7 @@ Sistem hanya mencocokkan entri. Sistem tidak membuktikan independensi. Satu admi
 
 **9.10 Kredensial approver dibagi.** Jika kredensial approver dibagi, independensi gagal. Sistem hanya bisa mendeteksi duplikat credential, bukan perangkat.
 
-**9.11 Sumber waktu server.** Jika sumber waktu tidak tepercaya, aturan 6.10 gagal. Konfigurasi sinkronisasi waktu belum diverifikasi (UNVERIFIED).
+**9.11 Sumber waktu server.** Jika sumber waktu tidak tepercaya, aturan 6.10 gagal. Konfigurasi sinkronisasi waktu belum diverifikasi (UNVERIFIED). Toleransi skew nol berarti selisih jam antarnode dapat menolak challenge yang sah. Ini risiko ketersediaan yang diterima sebagai konsekuensi aturan tanpa toleransi.
 
 **9.12 Ketahanan bukti COMMIT jika sink kehilangan data. OPEN RISK / OPEN DECISION.** Status: belum diterapkan dan belum diuji.
 - Receipt bertanda tangan membuktikan bahwa sink pernah mengakui COMMIT. Receipt itu tidak membuktikan bahwa catatan eksternal masih tersedia.
@@ -88,7 +88,7 @@ Setiap tahap berhenti dan melapor sebelum tahap berikutnya. Setiap tahap yang me
   - Tag `fp-v2` ada di payload.
   - `provider_kind` masuk payload, dan perubahannya mengubah hash.
   - `provider_kind` di luar daftar ditolak. Nama kelas kepercayaan ditolak.
-  - Trailing slash menghasilkan hash berbeda.
+  - Perilaku trailing slash mengikuti butir 14 (OPEN). Tes tidak memilih kebijakan. Tes yang ada hanya memeriksa determinisme dan format hash.
   - Salt hilang, salah tipe, atau salah panjang ditolak. Penghitungan tidak membuat salt.
   - Vektor regresi `fp-v2` dihitung tangan dan cocok dengan implementasi.
 - Tes: unit, termasuk vektor uji tetap.
@@ -116,8 +116,17 @@ Setiap tahap berhenti dan melapor sebelum tahap berikutnya. Setiap tahap yang me
   - Tanda tangan yang diubah ditolak.
   - Tag domain salah ditolak.
   - Challenge kedaluwarsa, berdasarkan waktu server, ditolak.
-  - Kunci yang dicabut ditolak.
+  - Pengujian pencabutan kunci mengikuti kebijakan yang disetujui pada 12 butir 8. Kasus yang harus diuji: `revoked_at` terisi dan sudah lewat; `revoked_at` terisi di masa depan; `revoked_at` diubah ke waktu lampau. Hasil yang diharapkan belum ditetapkan, sehingga kasus ini belum dinyatakan lulus.
   - Waktu perangkat yang salah tidak memengaruhi hasil.
+  - Payload V2 dengan `requester_id` berbeda dari record challenge ditolak.
+  - Challenge yang belum berlaku (`now < issued_at`) ditolak dengan `challenge_not_yet_valid`.
+  - Challenge yang kedaluwarsa (`now >= expires_at`) ditolak dengan `challenge_expired`.
+  - Status verifikasi dengan `issued_at > now` menghasilkan EXTERNAL, bukan penolakan.
+  - Perubahan `issued_at`, `expires_at`, atau `requester_id` pada record setelah insert terdeteksi dan tanda tangan ditolak. Mekanisme pengujian bergantung pada 6.12.
+  - OPEN: tes konkurensi. Hasil pengujian konkurensi harus konsisten dengan aturan masing-masing, yang dirinci di bawah. Pengujian ini tidak menetapkan aturan baru.
+    - Perubahan konfigurasi selama verifikasi: pengujian mengikuti persyaratan konsistensi transaksi di 6.5. Mekanisme ini belum ditetapkan.
+    - Pencabutan kunci selama verifikasi: pengujian mengikuti kebijakan yang kelak disetujui pada 12 butir 8. Kebijakan itu belum diputuskan.
+    - Tidak ada hasil pengujian yang boleh mengasumsikan salah satu opsi pencabutan sebelum keputusan dibuat.
 - Tes: unit dengan kunci uji yang dibuat saat tes. Kunci uji tidak disimpan di repositori.
 
 ### Tahap D: penutupan challenge dua pengesah
@@ -193,12 +202,26 @@ Setiap tahap berhenti dan melapor sebelum tahap berikutnya. Setiap tahap yang me
 4. Bentuk alat penandatangan approver (6.11): produk, perangkat, atau modul pengaman.
 5. Lokasi field `declared_*` dan `config_version`: tabel baru atau kolom di `LLMProvider` (4.5).
 6. Nilai TTL challenge (usulan 15 menit).
-7. Masa berlaku status verifikasi (usulan 30 hari, batas maksimum).
-8. Pilihan pencabutan kunci: segera gagal-tertutup (6.8, usulan) atau sejak `revoked_at`.
+7. Masa berlaku status verifikasi: disetujui sebagai arah desain, maksimum 30 hari (5.2). Diimplementasikan secara terisolasi di Stage C (commit `0c02205`, diuji di `test_provider_effective_status.py`). Belum diintegrasikan ke produksi. Provenance `issued_at` dari server belum terbukti (UNVERIFIED).
+8. OPEN DECISION: pilihan pencabutan kunci belum diputuskan. Opsi (i) segera gagal-tertutup (usulan, 6.8): kunci dengan pencabutan tercatat ditolak saat itu juga. Opsi (ii) berlaku sejak `revoked_at`: kunci tetap berlaku sampai waktu pemeriksaan mencapai `revoked_at`. Keputusan ini memengaruhi 6.6, 6.8, 6.10, dan 8.4. Spesifikasi tidak dianggap konsisten sampai diputuskan. Perilaku implementasi isolasi Stage C saat ini: setiap `revoked_at` terisi ditolak pada jalur tanda tangan (`key_revoked`), termasuk `revoked_at` di masa depan. Ini perilaku implementasi, bukan kebijakan yang disetujui. Butir ini tetap OPEN.
+   Pembahasan OPEN, perubahan `revoked_at` ke waktu lampau. Belum ada keputusan:
+   - Waktu pencatatan (saat perubahan disimpan) dan waktu berlaku (waktu yang dipakai untuk keputusan) belum dibedakan dalam spesifikasi. Keduanya tidak boleh diasumsikan sama.
+   - Apakah perubahan ke waktu lampau berlaku retroaktif, yaitu mengubah keputusan untuk waktu sebelum perubahan dicatat, belum ditetapkan.
+   - Dampak pada tanda tangan yang sebelumnya diterima belum ditetapkan. Tanda tangan itu tetap tercatat di audit. Apakah tanda tangan itu tetap menjadi dasar status belum diputuskan.
+   - Dampak pada status provider belum ditetapkan. Belum diputuskan apakah status langsung menjadi EXTERNAL, atau hanya berlaku untuk pemeriksaan sesudah perubahan dicatat.
+   - Pencatatan audit untuk perubahan itu, termasuk nilai lama, nilai baru, dan waktu pencatatan, belum ditetapkan (protokol 7). Pencatatan ini harus dibedakan dari tindakan pencabutan retroaktif.
+   Sampai diputuskan, tidak ada aturan di dokumen ini yang menjawab pertanyaan di atas.
 9. Jadwal latihan pemulihan (8.3).
 10. Verifikasi kontrol egress eksternal (9.1).
 11. Verifikasi sumber waktu server (9.11).
 12. Ketahanan bukti COMMIT jika sink kehilangan data, dan apakah receipt lokal yang valid cukup untuk PRIVATE (9.12). Belum diputuskan.
+13. Verifikasi identitas sebelum implementasi: tipe dan constraint unik `User.id`; constraint unik `(oauth_name, account_id)`; sumber `account_id` untuk setiap provider OAuth; cara token sesi diverifikasi secara kriptografis. Identitas internal (`User.id` dari sesi server) disetujui sebagai arah desain, belum terverifikasi.
+14. OPEN DECISION: trailing slash pada `api_base`. Perilaku isolasi Stage C (commit `0c02205`): path diterima persis seperti tertulis, sehingga `.../v1` dan `.../v1/` menghasilkan fingerprint berbeda (Part 1 §4.2). Jalur penulisan Onyx menghapus trailing slash sebelum menyimpan (`.strip().rstrip("/")`, misalnya `backend/onyx/server/manage/llm/api.py`). Nilai yang tersimpan di Onyx dapat berbeda dari input mentah yang dipakai fingerprint HNYDAQD. Pilihan (a) mempertahankan trailing slash, atau (b) menormalisasi sebelum fingerprint dan penyimpanan, belum dipilih. Perlu verifikasi semua jalur penulisan `api_base` sebelum integrasi produksi (Tahap G).
+15. actor_id dalam audit sink: tunda. Identitas persetujuan (`User.id`), identitas audit, identitas sesi, dan provenance harus dipisahkan sebelum keputusan ini. Lihat `SECURITY_DECISIONS.md`. Belum diputuskan.
+16. OPEN DESIGN REQUIREMENT: integritas record challenge (6.12), termasuk siapa yang boleh menulis, immutability per kolom (`requester_id`, `issued_at`, `expires_at`, `challenge_nonce`, `fingerprint_hash`; `state` dikecualikan), mekanisme penegakannya, dan audit perubahan. Belum ditetapkan dan belum diverifikasi.
+17. OPEN DESIGN REQUIREMENT: konsistensi transaksi antara record challenge, konfigurasi provider dan `config_version`, fingerprint konfigurasi, dan register kunci beserta validitas dan status pencabutannya (6.5). Mekanisme lock, isolation level, urutan lock, dan koordinasi transaksi belum ditetapkan. Cakupannya mencakup perubahan setelah pembacaan dan sebelum commit, termasuk pencabutan kunci. Kegagalan konsistensi menghasilkan penolakan tertutup.
+18. OPEN DESIGN REQUIREMENT: mekanisme transisi ke EXPIRED (6.5). Belum ada scheduler atau background worker yang disetujui.
+19. OPEN DESIGN REQUIREMENT: batas waktu challenge hingga commit (6.5). Empat waktu dibedakan: penerimaan, pemeriksaan (`now`), verifikasi, dan commit. Dasar validitas adalah `now` pada langkah 2, bukan waktu penerimaan. Pilihan (a) pemeriksaan saat verifikasi saja, (b) pemeriksaan ulang sebelum commit, dan (c) batas durasi transaksi perlu dianalisis. Belum diputuskan. Durasi transaksi belum diukur. Pencabutan kunci yang terjadi sebelum commit tunduk pada butir 8 dan butir 17.
 
 Keputusan 2-dari-3 lingkup (D3) sudah disetujui dan tidak lagi terbuka.
 
@@ -244,13 +267,96 @@ Perubahan terhadap revisi 2, sesuai keputusan pemilik:
 | Ditambahkan keputusan terbuka yang merujuk ke risiko tersebut | 12, butir 12 |
 | Koreksi baris proses mati setelah komit lokal dan sebelum COMMIT(R) | Part 1, 7.4 |
 
+**Tambahan dokumentasi kedua (2026-12-28, keputusan 1–4).** Perubahan ini hanya dokumentasi. Kode Stage C tidak diubah. Kode masih memakai tag V1 dan belum memuat `requester_id`. Perubahan kode memerlukan persetujuan terpisah.
+
+| Perubahan | Bagian |
+|---|---|
+| Status Stage C dikoreksi sesuai persetujuan terbatas | 14 |
+| `requester_id` masuk payload V2 dengan verifikasi terhadap record challenge | 6.2, 6.3, 6.6, 6.11, 10 (Tahap C) |
+| Toleransi skew nol; `issued_at` di masa depan ditolak (aturan ini disempurnakan oleh tambahan dokumentasi ketiga; untuk status verifikasi tetap EXTERNAL, untuk challenge ditolak) | 5.2, 6.10, 9.11, 10 (Tahap C) |
+| `actor_id` di audit sink tetap terbuka | 12, butir 15 |
+
+**Tambahan dokumentasi ketiga (2026-12-28, pemisahan hasil waktu dan integritas challenge).** Perubahan ini hanya dokumentasi. Kode Stage C tidak diubah.
+
+| Perubahan | Bagian |
+|---|---|
+| Verification snapshot dengan `issued_at > now` menghasilkan EXTERNAL; challenge yang belum berlaku atau kedaluwarsa ditolak | 5.2, 6.5, 6.6, 6.10, 10 (Tahap C) |
+| `issued_at`, `expires_at`, dan `requester_id` tetap di record challenge tepercaya, tidak masuk payload V2 | 6.2, 6.3, 6.11 |
+| Integritas record challenge sebagai OPEN DESIGN REQUIREMENT | 6.12, 12 butir 16 |
+| Batas waktu yang ditampilkan ke approver tidak ditandatangani | 6.11 |
+| Klarifikasi batas implementasi di luar Stage C | 14 |
+
+**Tambahan dokumentasi keempat (2026-12-28, koreksi transaksi dan immutability).** Perubahan ini hanya dokumentasi. Tidak ada mekanisme yang dinyatakan terjamin. Semua butir yang berubah tetap OPEN. Riwayat di atas tidak dihapus.
+
+| Perubahan | Bagian |
+|---|---|
+| Baris `issued_at` pada tambahan kedua ditandai sebagai disempurnakan oleh tambahan ketiga | 13A (tambahan kedua) |
+| Immutability per kolom; `state` dikecualikan; mekanisme tetap OPEN | 6.12, 12 butir 16 |
+| Konsistensi transaksi antara challenge, konfigurasi, register kunci sebagai OPEN DESIGN REQUIREMENT | 6.5, 12 butir 17 |
+| Lock hanya pada baris challenge; `LLMProvider` dan register kunci tidak terkunci | 6.5 |
+| Transisi EXPIRED sebagai OPEN DESIGN REQUIREMENT | 6.5, 12 butir 18 |
+| `now` diambil dari sumber server setelah lock challenge diperoleh | 6.5 langkah 2, 6.10 |
+| Pembanding pada 6.6 dinyatakan sumbernya | 6.6 |
+| Klaim keaslian di 6.11 diganti menjadi bergantung pada 6.12 (OPEN) | 6.11 |
+| Tes konkurensi ditandai OPEN | 10 (Tahap C) |
+
+**Tambahan dokumentasi kelima (2026-12-28, koreksi pembacaan transaksi dan batas waktu hingga commit).** Perubahan ini hanya dokumentasi. Tidak ada mekanisme yang dinyatakan terjamin. Butir 16–19 tetap OPEN dan belum diterapkan.
+
+| Perubahan | Bagian |
+|---|---|
+| Pembacaan konfigurasi dalam transaksi dinyatakan belum menjamin konsistensi terhadap perubahan bersamaan | 6.5 langkah 3 |
+| Cakupan konsistensi mencakup perubahan setelah pembacaan dan sebelum commit | 6.5, 12 butir 17 |
+| Batas waktu challenge hingga commit sebagai OPEN DESIGN REQUIREMENT; penerimaan, verifikasi, dan commit dibedakan | 6.5, 12 butir 19 |
+| Tidak ada butir 16–19 yang dinyatakan diterapkan atau dijamin | 6.5, 6.12, 12 |
+
+**Tambahan dokumentasi keenam (2026-12-28, selaraskan istilah waktu).** Perubahan ini hanya dokumentasi. Tidak ada mekanisme atau kebijakan baru. Butir 16–19 tetap OPEN.
+
+| Perubahan | Bagian |
+|---|---|
+| Empat istilah waktu didefinisikan: penerimaan, pemeriksaan (`now`), verifikasi, dan commit | 6.5, 12 butir 19 |
+| Validitas challenge dan kunci dinyatakan pada waktu pemeriksaan (`now`), bukan waktu penerimaan | 6.6, 6.10 |
+| Waktu pemeriksaan dan validitas kunci disebut di 6.10 | 6.10 |
+| Validitas kunci dan `revoked_at` masuk cakupan konsistensi transaksi sebagai OPEN | 6.5, 12 butir 17 |
+
+**Tambahan dokumentasi ketujuh (2026-12-28, kebijakan pencabutan dinyatakan OPEN).** Perubahan ini hanya dokumentasi. Tidak ada kebijakan pencabutan yang dipilih. Butir 8 tetap OPEN.
+
+| Perubahan | Bagian |
+|---|---|
+| Kalimat yang menetapkan kebijakan pencabutan diganti dengan dua opsi OPEN | 6.6, 6.8, 6.10 |
+| `revoked_at` tidak lagi dinyatakan kosong, dan tidak lagi dievaluasi secara implisit pada waktu pemeriksaan | 6.5, 6.6, 6.10 |
+| `now` pada §5.1 ditandai sebagai waktu evaluasi status, berbeda dari waktu pemeriksaan challenge | 5.1 |
+| Pencabutan sebelum commit tercakup di butir 17 dan 19 | 6.5, 12 butir 17, 19 |
+
+**Tambahan dokumentasi kedelapan (2026-12-28, pengujian pencabutan dan retroaktivitas dibahas sebagai OPEN).** Perubahan ini hanya dokumentasi. Tidak ada kebijakan pencabutan yang dipilih. Butir 8 tetap OPEN.
+
+| Perubahan | Bagian |
+|---|---|
+| Kriteria pengujian "kunci yang dicabut ditolak" diganti dengan pengujian yang mengikuti butir 8; hasil yang diharapkan belum ditetapkan | 10 (Tahap C) |
+| Pembahasan OPEN tentang perubahan `revoked_at` ke waktu lampau ditambahkan: retroaktivitas, tanda tangan sebelumnya, status provider, dan audit | 12 butir 8 |
+| Waktu pencatatan dan waktu berlaku pencabutan dibedakan sebagai hal yang belum diputuskan | 5.1, 8.4, 12 butir 8 |
+| Kalimat yang sebelumnya menyiratkan kebijakan (§5.1 butir 8, §8.4, rotasi, dan cabut kunci) diubah menjadi merujuk ke butir 8 | 5.1, 8.4, 9 (rotasi dan cabut kunci) |
+
+**Tambahan dokumentasi kesembilan (2026-12-28, koreksi konsistensi rilis).** Perubahan ini hanya dokumentasi. Tidak ada kode, tes, atau kebijakan yang diubah. Semua butir OPEN tetap OPEN. Riwayat di atas tidak dihapus.
+
+| Perubahan | Bagian |
+|---|---|
+| Perilaku implementasi pencabutan dicatat sebagai perilaku isolasi, bukan kebijakan (`key_revoked` untuk `revoked_at` terisi, termasuk masa depan) | 5.1 butir 8, 6.8, 12 butir 8 |
+| Trailing slash: kebijakan OPEN; kalimat "sengaja konservatif" dan "tidak ada normalisasi path" dihapus sebagai keputusan; perbedaan dengan Onyx dicatat | 4.2, 12 butir 14, 10 (Tahap A) |
+| Masa berlaku 30 hari dan `issued_at > now`: diimplementasikan secara terisolasi, belum di produksi; provenance server belum terbukti | 5.2, 6.10, 12 butir 7 |
+| Status Stage C: commit `0c02205`; kalimat "belum di-commit" dihapus | 6.3, 14 |
+| V1 sebagai implementasi isolasi, V2 sebagai desain; `requester_id` tidak ada di implementasi | 6.3 |
+| Daftar reason code isolasi Stage C ditambahkan sesuai nama di kode | 6.12 (setelah) |
+| Pesan commit dan push: commit lokal dicatat; push belum dilakukan | 14 |
+
 ---
 
 ## 14. Status
 
 - Desain disetujui: D1–D8 (bagian 1). Tidak ada perubahan pada keputusan ini.
 - Spesifikasi revisi 2: lengkap sebagai desain. Belum final sampai keputusan 12 diselesaikan.
-- Spesifikasi revisi 3: menyelaraskan koreksi Stage 1A/1B. Stage 1A/1B menunggu review ulang. Stage C belum diizinkan.
-- Implementasi: belum diizinkan. Stage 1 belum diizinkan.
+- Spesifikasi revisi 3: menyelaraskan koreksi Stage 1A/1B. Stage 1A/1B menunggu review ulang.
+- Stage C: diizinkan terbatas pada modul terisolasi, tesnya, dan dokumentasi dalam rangkaian yang sama. Tidak mencakup integrasi produksi, migrasi, Stage D–I, merge, atau klaim PRIVATE. Kode Stage C terisolasi ada di commit `0c02205`. Itu bukan integrasi produksi.
+- Implementasi di luar Stage C: belum diizinkan. Stage 1 belum diizinkan.
 - Migrasi: belum diizinkan.
-- Commit dan push: belum diizinkan.
+- Commit lokal: `0c02205` (Stage C terisolasi). Commit dokumentasi koreksi dibuat terpisah. Tidak ada commit yang mengubah riwayat sebelumnya.
+- Push ke remote: belum dilakukan. Menunggu pemeriksaan rilis dan persetujuan eksplisit.

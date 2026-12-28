@@ -91,7 +91,9 @@ Keputusan yang tetap berlaku dari sebelumnya:
 - Hash: SHA-256 atas `endpoint_salt || endpoint_normalized`.
 - Allowlist query kosong. Jika kelak ada parameter yang diizinkan, parameter itu harus dideklarasikan, masuk fingerprint secara eksplisit, dan memerlukan revisi serialisasi (fp-v2) dengan keputusan baru.
 
-**Path dan trailing slash.** Path disimpan persis seperti yang diterima. `https://h.example/v1` dan `https://h.example/v1/` menghasilkan fingerprint berbeda. Ini sengaja konservatif: dua konfigurasi yang mungkin berperilaku berbeda tidak disatukan. Tidak ada normalisasi path.
+**Path dan trailing slash. OPEN (Part 2 §12 butir 14).** Perilaku yang teramati pada isolasi Stage C (commit `0c02205`, `normalize_endpoint` di `providers/fingerprint.py`): path diterima persis seperti tertulis. `https://h.example/v1` dan `https://h.example/v1/` menghasilkan fingerprint berbeda. Ini perilaku implementasi isolasi, bukan kebijakan yang disetujui. Kebijakan trailing slash belum diputuskan.
+
+Perbedaan yang sudah teramati terhadap Onyx: jalur penulisan `api_base` di Onyx menghapus spasi dan trailing slash sebelum menyimpan (`.strip().rstrip("/")`, misalnya `backend/onyx/server/manage/llm/api.py`). Dengan demikian nilai yang tersimpan di Onyx dapat berbeda dari input mentah yang dipakai untuk fingerprint HNYDAQD. Penghapusan diam-diam itu bertentangan dengan judul 4.2. Ketidaksesuaian ini belum diselesaikan. Onyx tidak diubah pada tahap ini, dan penyelarasan menjadi syarat sebelum integrasi produksi (Tahap G).
 
 **Lifecycle salt.**
 - Satu salt acak 16 byte dibuat sekali per provider, saat provider dibuat.
@@ -118,15 +120,15 @@ Keputusan yang tetap berlaku dari sebelumnya:
 
 ## 5. Spesifikasi B: status efektif (fail-closed)
 
-**5.1 Aturan.** Status efektif PRIVATE hanya jika semua ini benar, dihitung saat dibaca:
+**5.1 Aturan.** Status efektif PRIVATE hanya jika semua ini benar, dihitung saat dibaca. `now` pada bagian ini adalah waktu evaluasi status verifikasi, yang diambil saat status dibaca. Ini berbeda dari waktu pemeriksaan challenge (`now` di 6.5 langkah 2). Keduanya tidak saling menggantikan:
 1. Status tersimpan = VERIFIED.
-2. Waktu server saat ini `< expires_at`.
+2. Waktu evaluasi status (`now`, lihat di atas) `< expires_at`.
 3. Fingerprint tersimpan = fingerprint dari konfigurasi saat ini (dihitung ulang dari baris yang dibaca).
 4. `config_version` tersimpan = `config_version` saat ini.
 5. `endpoint_salt` tersedia dengan panjang 16 byte, dan versi serialisasi `fp-v2` dikenal.
 6. Dua persetujuan tertutup (CLOSED_VERIFIED) tersimpan, dan lolos aturan 6.5.
 7. Status COMMITTED_EXTERNAL: COMMIT eksternal telah diakui sink untuk perubahan yang melahirkan status ini (lihat 7.3).
-8. Tidak ada kunci yang menandatangani persetujuan tersebut dalam keadaan dicabut (lihat 6.6).
+8. Status pencabutan kunci yang menandatangani persetujuan tersebut dinilai menurut kebijakan pencabutan yang masih OPEN (lihat 6.6 dan Part 2 §12 butir 8). Dokumen ini belum menetapkan apakah `revoked_at` yang terisi menolak segera atau hanya berlaku sejak waktu tersebut. Perilaku implementasi isolasi Stage C saat ini: `approval_signature.py` menolak setiap tanda tangan dengan `revoked_at` terisi (reason `key_revoked`), termasuk `revoked_at` di masa depan. Ini perilaku implementasi, bukan kebijakan yang disetujui. Butir ini tetap OPEN (lihat 6.8).
 
 **Validasi tipe runtime (fail-closed).** Setiap input dicek tipenya saat runtime, tidak hanya lewat anotasi:
 - Status dan status commit harus anggota enum asli. String dengan nilai yang sama tidak diterima.
@@ -134,11 +136,12 @@ Keputusan yang tetap berlaku dari sebelumnya:
 - `now` dan `expires_at` harus `datetime` dengan zona waktu. Datetime naive ditolak. Tipe salah menghasilkan EXTERNAL tanpa exception.
 - `approvers` harus tuple berisi tepat dua `ApproverEvidence`.
 - `config_version` harus `int` asli, bukan `bool`.
+- `issued_at` harus dibuat oleh server dan disimpan bersama status verifikasi. Pemanggil tidak boleh mengirimkannya. `now` harus berasal dari waktu server, bukan dari argumen pemanggil yang dipercaya begitu saja. Kedua nilai harus timezone-aware dan dalam UTC.
 - Hasil dinyatakan sebagai `trust_class` (`ProviderType`: EXTERNAL, ENTERPRISE_SAFE, atau PRIVATE). Pemanggil tidak dapat menyatakan PRIVATE. Nilai PRIVATE hanya dihasilkan jika kedelapan syarat di atas terpenuhi.
 
 Jika salah satu gagal, status efektif EXTERNAL. Tidak ada kondisi yang menghasilkan PRIVATE dari nama, dari `HNYDAQD_PRIVATE_LLM_PROVIDERS`, atau dari status tanpa fingerprint yang cocok.
 
-**5.2 Batas masa berlaku.** `expires_at` maksimum `issued_at + 30 hari`, dengan `issued_at` dari waktu server (lihat 6.10). Usulan. Tidak lebih dari 30 hari sampai analisis risiko selesai.
+**5.2 Batas masa berlaku.** `expires_at` maksimum `issued_at + 30 hari`. `issued_at` dibuat oleh server (lihat 6.10). Disetujui sebagai arah desain. Diimplementasikan secara terisolasi di Stage C (commit `0c02205`; `MAX_VERIFICATION_VALIDITY` dan `issued_at` di `providers/effective_status.py`; diuji di `tests/test_provider_effective_status.py`). Belum diintegrasikan ke produksi. Provenance `issued_at` dari server belum terbukti (UNVERIFIED): pada fungsi isolasi, `issued_at` adalah input pemanggil. Untuk status verifikasi: format rusak, waktu tidak valid, atau `issued_at > now` menghasilkan EXTERNAL. Untuk challenge, aturan waktu tidak menghasilkan EXTERNAL, karena challenge tidak memiliki kelas kepercayaan. Challenge yang belum berlaku (`now < issued_at`) dan challenge yang kedaluwarsa (`now >= expires_at`) menyebabkan tanda tangan ditolak (lihat 6.6). Tidak ada toleransi skew untuk memperpanjang masa berlaku.
 
 **5.3 Pembatalan konsisten, dua lapis:**
 - Lapis 1: saat `LLMProvider` diubah, dalam transaksi yang sama dengan intent audit (lihat 7.3), `config_version` naik dan status verifikasi lama menjadi REVERIFY_REQUIRED.
@@ -167,17 +170,24 @@ Jika salah satu gagal, status efektif EXTERNAL. Tidak ada kondisi yang menghasil
 **6.2 Challenge (dikeluarkan server).** Field:
 - `challenge_id`
 - `provider_id`, `config_version`, `fingerprint_hash`
-- `requester_id` (identitas pemohon yang terautentikasi)
+- `requester_id` (`User.id` dari sesi server; tidak berubah setelah challenge dibuat)
 - `issued_at` dan `expires_at` (waktu server)
 - `challenge_nonce` (32 byte acak, dibuat server)
 - `state`: OPEN, ONE_SIGNED, CLOSED_VERIFIED, EXPIRED, SUPERSEDED
 
 TTL challenge: usulan 15 menit. Nilai final belum ditetapkan.
 
-**6.3 Payload yang ditandatangani.** Serialisasi kanonik dengan tag domain `HNYDAQD-PROVIDER-APPROVAL-V1` dan field:
+`issued_at`, `expires_at`, dan `requester_id` dibaca dari record challenge tepercaya. Ketiganya tidak boleh diubah setelah record dibuat. Jaminan integritas ditetapkan di 6.12 dan belum terbukti.
+
+**6.3 Payload yang ditandatangani (V2).** Serialisasi kanonik dengan tag domain `HNYDAQD-PROVIDER-APPROVAL-V2` dan field:
 - `challenge_id`, `challenge_nonce`
+- `requester_id` (`User.id` dari record challenge)
 - `fingerprint_hash`, `provider_id`, `config_version`
 - `approver_id`, `key_id`
+
+`issued_at` dan `expires_at` tidak termasuk payload V2. Keduanya dibaca dari record challenge tepercaya yang sama dengan `requester_id`, dan integritasnya bergantung pada kontrol di 6.12. Penambahan keduanya ke payload hanya dipertimbangkan jika jaminan 6.12 tidak cukup.
+
+Status: V2 adalah desain yang disetujui, belum diimplementasikan. Implementasi isolasi yang ada di commit `0c02205` memakai V1: tag `HNYDAQD-PROVIDER-APPROVAL-V1` dan tanpa `requester_id` (golden vector di `tests/test_provider_approval_signature.py`). Kode V1 tidak boleh disebut sebagai V2. Perubahan kode ke V2 memerlukan persetujuan terpisah.
 
 Payload tidak berisi waktu dari perangkat approver. Tag domain dirancang untuk mencegah penggunaan ulang tanda tangan dalam konteks yang berbeda, dengan asumsi verifier memvalidasi tag tersebut.
 
@@ -185,8 +195,8 @@ Payload tidak berisi waktu dari perangkat approver. Tag domain dirancang untuk m
 
 **6.5 Penutupan challenge: tepat dua persetujuan, atomik.** Setiap pengiriman tanda tangan dijalankan dalam satu transaksi:
 1. Kunci baris challenge (`SELECT ... FOR UPDATE`).
-2. Periksa state: hanya OPEN atau ONE_SIGNED yang menerima tanda tangan. Periksa `expires_at` dengan waktu server.
-3. Periksa `config_version` dan `fingerprint_hash` sama dengan kondisi provider saat ini, dibaca di transaksi yang sama.
+2. Periksa state: hanya OPEN atau ONE_SIGNED yang menerima tanda tangan. `now` diambil dari sumber waktu server tepercaya setelah lock challenge diperoleh. Periksa bahwa `now` berada dalam `[issued_at, expires_at)`. Di luar rentang itu, tanda tangan ditolak dengan alasan `challenge_not_yet_valid` atau `challenge_expired`. Keputusan ini tidak mengubah state challenge.
+3. Periksa `config_version` dan `fingerprint_hash` sama dengan kondisi provider saat ini. Nilai ini dibaca dalam transaksi yang sama. Pembacaan tersebut belum menjamin konsistensi terhadap perubahan bersamaan: pada isolasi READ COMMITTED PostgreSQL, pernyataan berikutnya dapat melihat perubahan yang sudah di-commit transaksi lain (UNVERIFIED untuk sistem ini). Jaminan konsistensi tunduk pada OPEN DESIGN REQUIREMENT konsistensi transaksi di 6.5. Jika konsistensi tidak dapat dibuktikan, verifikasi gagal tertutup.
 4. Verifikasi tanda tangan dan semua syarat 6.6.
 5. Simpan baris tanda tangan. Constraint unik `(challenge_id, approver_id)` dan `(challenge_id, key_id)` menolak duplikat.
 6. Jika ini tanda tangan valid pertama: state menjadi ONE_SIGNED.
@@ -194,19 +204,45 @@ Payload tidak berisi waktu dari perangkat approver. Tag domain dirancang untuk m
 8. Tanda tangan ketiga, atau tanda tangan setelah CLOSED_VERIFIED, ditolak.
 9. Replay tanda tangan yang sama ditolak oleh constraint unik. Tidak ada perubahan state.
 
-Dua pengiriman yang bersamaan: row lock membuat hanya satu yang menutup challenge. Pengiriman kedua menunggu, lalu melihat state CLOSED_VERIFIED dan ditolak.
+Dua pengiriman yang bersamaan: row lock membuat hanya satu yang menutup challenge. Pengiriman kedua menunggu, lalu melihat state CLOSED_VERIFIED dan ditolak. Lock ini hanya berlaku pada baris challenge. Ia tidak mengunci `LLMProvider` atau register kunci.
+
+**OPEN DESIGN REQUIREMENT: konsistensi transaksi.** Mekanisme lock, isolation level, urutan lock, dan koordinasi transaksi belum ditetapkan sebagai solusi final. Persyaratan yang wajib dipenuhi sebelum integrasi produksi:
+- Record challenge, konfigurasi provider beserta `config_version`, fingerprint konfigurasi, dan register kunci beserta status pencabutannya harus konsisten terhadap satu kondisi yang dapat dibuktikan.
+- Perubahan konfigurasi setelah pembacaan dan sebelum commit: challenge menjadi SUPERSEDED (6.8). Tanda tangan yang sedang diverifikasi tidak boleh diterima berdasarkan konfigurasi lama.
+- Pencabutan kunci setelah pembacaan dan sebelum commit: akibatnya mengikuti kebijakan pencabutan yang masih OPEN (Part 2 §12 butir 8). Persyaratan konsistensi transaksi di atas tidak memilih kebijakan itu.
+- Batas waktu challenge hingga commit tunduk pada OPEN DESIGN REQUIREMENT batas waktu challenge di bawah ini.
+- Validitas kunci (`valid_from`, `valid_to`) dievaluasi pada `now` langkah 2. Status pencabutan (`revoked_at`) dibaca pada waktu yang sama, dengan aturan yang mengikuti kebijakan pencabutan yang masih OPEN (Part 2 §12 butir 8). Pencabutan yang terjadi setelah pemeriksaan dan sebelum commit tercakup oleh persyaratan konsistensi, tetapi akibatnya mengikuti butir 8 dan butir 19. Tidak ada jaminan bahwa pencabutan tersebut terdeteksi sebelum commit.
+- Mekanisme lock, isolation level, urutan lock, dan koordinasi transaksi harus ditetapkan dan diuji.
+- Jika konsistensi tidak dapat dibuktikan, verifikasi gagal tertutup.
+
+Status: OPEN. Persyaratan ini bukan jaminan keamanan yang sudah diterapkan.
+
+**OPEN DESIGN REQUIREMENT: batas waktu challenge hingga commit.** Dokumen ini membedakan empat waktu. Istilah berikut dipakai konsisten di 6.5, 6.6, dan 6.10:
+- Waktu penerimaan: saat server menerima permintaan tanda tangan. Waktu ini bukan dasar validitas.
+- Waktu pemeriksaan (`now`): nilai yang diambil dari sumber waktu server tepercaya setelah lock challenge diperoleh (langkah 2). Nilai ini menjadi dasar validitas challenge dan kunci di 6.6.
+- Waktu verifikasi: interval langkah 2 sampai 4. Nilai `now` tidak diperbarui selama interval ini.
+- Waktu commit: saat transaksi menyimpan baris tanda tangan dan state.
+
+Pemeriksaan `now` pada langkah 2 hanya menjamin bahwa challenge berlaku pada waktu verifikasi. Challenge dapat kedaluwarsa setelah langkah 2 dan sebelum commit, misalnya jika langkah 3 sampai 5 berjalan lama. Durasi antara langkah 2 dan commit belum diukur (UNVERIFIED). Mengambil `now` setelah lock tidak menyelesaikan persoalan ini. Langkah itu hanya menghindari waktu yang terlalu lama sebelum lock. Aplikasi juga belum tentu mengetahui waktu commit sebelum commit selesai (UNVERIFIED).
+
+Belum ada aturan yang menetapkan apakah batas kedaluwarsa harus diperiksa ulang sebelum commit, atau apakah transaksi harus dibatalkan jika challenge kedaluwarsa sebelum commit. Pilihan yang perlu dianalisis, belum dipilih: (a) pemeriksaan waktu hanya saat verifikasi; (b) pemeriksaan ulang tepat sebelum commit; (c) batas durasi transaksi. Sampai diputuskan, persyaratan ini tidak boleh dianggap terpenuhi.
+
+Status: OPEN. Dokumen ini tidak menetapkan kebijakan baru untuk waktu commit.
+
+**OPEN DESIGN REQUIREMENT: transisi ke EXPIRED.** Mekanisme yang mengubah state challenge menjadi EXPIRED belum ditentukan. Dokumen ini tidak menetapkan scheduler atau background worker. Selama mekanisme itu belum disetujui, challenge yang kedaluwarsa tetap ditolak oleh pemeriksaan waktu di langkah 2, tanpa perubahan state.
 
 **6.6 Syarat setiap tanda tangan (semua wajib):**
 - Tag domain benar.
-- `challenge_nonce` dan `challenge_id` cocok dengan challenge yang berstatus OPEN atau ONE_SIGNED.
-- `fingerprint_hash` dan `config_version` sama dengan kondisi saat ini.
-- Waktu server saat penerimaan berada dalam masa berlaku challenge.
-- `key_id` aktif pada waktu server saat penerimaan (`valid_from <= now < valid_to`) dan `revoked_at` kosong.
+- `challenge_nonce` dan `challenge_id` dari payload cocok dengan record challenge yang berstatus OPEN atau ONE_SIGNED. Sumber pembanding: nilai yang ditandatangani dibandingkan dengan nilai pada record challenge.
+- `fingerprint_hash` dan `config_version` dari payload sama dengan nilai pada record challenge, dan sama dengan nilai konfigurasi provider saat verifikasi. Sumber konfigurasi saat verifikasi dibaca sesuai OPEN DESIGN REQUIREMENT konsistensi transaksi di 6.5.
+- Waktu pemeriksaan (`now`, langkah 2 di 6.5) berada dalam `[issued_at, expires_at)` dari record challenge tepercaya (lihat 6.2 dan 6.12). Waktu penerimaan tidak dipakai sebagai dasar.
+- `key_id` aktif pada waktu pemeriksaan (`now`, langkah 2 di 6.5): `valid_from <= now < valid_to`. Status pencabutan (`revoked_at`) dibaca pada waktu yang sama, dengan aturan yang mengikuti kebijakan pencabutan OPEN di Part 2 §12 butir 8. Dokumen ini belum menetapkan apakah `revoked_at` yang terisi menolak segera atau hanya berlaku sejak waktu tersebut. Pembacaan register kunci ini tunduk pada OPEN DESIGN REQUIREMENT konsistensi transaksi dan batas waktu hingga commit di 6.5.
 - `approver_id` terikat ke `key_id` tersebut di register kunci.
 - Tanda tangan Ed25519 valid terhadap payload.
+- `requester_id` dalam payload sama dengan `requester_id` pada record challenge. Perbandingan memakai `User.id`, bukan email.
 - `approver_id` punya entri register independensi yang aktif (lihat 9.2).
-- `approver_id` bukan `requester_id`.
-- `approver_id` bukan orang yang mengubah konfigurasi (`config_changer_id`).
+- Identitas internal approver (`User.id` dari sesi server) bukan identitas internal requester. Perbandingan memakai identitas internal yang stabil, bukan email atau nama tampilan. Identitas diambil dari sesi server, tidak dari body API. Ini arah desain yang disetujui, belum diimplementasikan.
+- Identitas internal approver bukan orang yang mengubah konfigurasi (`config_changer_id`), dengan aturan perbandingan yang sama.
 
 **6.7 Aturan pasangan persetujuan.**
 - Dua tanda tangan dari `approver_id` berbeda.
@@ -216,27 +252,55 @@ Dua pengiriman yang bersamaan: row lock membuat hanya satu yang menutup challeng
 
 **6.8 Pembatalan:**
 - Perubahan `config_version` atau fingerprint membuat semua challenge untuk versi lama SUPERSEDED. Semua tanda tangan pada challenge itu tidak berlaku.
-- Pencabutan kunci: jika kunci yang menandatangani challenge CLOSED_VERIFIED dicabut, status provider yang bergantung padanya menjadi EXTERNAL saat dibaca. Ini sengaja lebih ketat daripada berlaku sejak `revoked_at`, karena kepercayaan pada kunci itu tidak lagi bisa dibuktikan. Pilihan ini adalah desain (DESIGN DECISION).
+- Pencabutan kunci yang menandatangani challenge CLOSED_VERIFIED. Status: OPEN, belum diputuskan (Part 2 §12 butir 8). Dua opsi dicatat tanpa dipilih:
+  - (i) Segera gagal-tertutup (usulan): status provider yang bergantung pada kunci itu menjadi EXTERNAL saat dibaca, sejak pencabutan tercatat. Alasan usulan: kepercayaan pada kunci itu tidak lagi bisa dibuktikan.
+  - (ii) Berlaku sejak `revoked_at`: status tetap berlaku sampai waktu pemeriksaan mencapai `revoked_at`.
+  - Perilaku implementasi isolasi Stage C saat ini, bukan kebijakan yang disetujui: `approval_signature.py` menolak setiap tanda tangan dengan `revoked_at` terisi (reason `key_revoked`), termasuk `revoked_at` di masa depan. Untuk jalur ini perilakunya sama dengan opsi (i). `effective_status.py` hanya menerima `key_revoked` sebagai boolean dari pemanggil dan tidak menghitung waktu. Tes yang ada (`test_revoked_key_is_rejected`) hanya menguji `revoked_at` di masa lalu. Tes itu tidak memilih opsi, dan kasus masa depan belum diuji. Butir ini tetap OPEN.
 - Pencabutan dicatat di audit (protokol 7).
 
 **6.9 Register kunci publik.** Field: `approver_id`, `key_id`, kunci publik, `valid_from`, `valid_to`, `revoked_at`, referensi register independensi. Aplikasi hanya membaca. Tata kelola perubahan ada di 9.4.
 
 **6.10 Waktu tepercaya.** Semua waktu yang menentukan keputusan adalah waktu server:
 - `issued_at` dan `expires_at` challenge.
-- Waktu penerimaan tanda tangan.
-- Validitas kunci dan waktu pencabutan.
+- Waktu pemeriksaan (`now`) yang diambil setelah lock challenge (6.5 langkah 2). Waktu penerimaan dan waktu commit tidak menjadi dasar validitas kecuali diputuskan di OPEN DESIGN REQUIREMENT batas waktu hingga commit (6.5).
+- Validitas kunci (`valid_from`, `valid_to`) dievaluasi pada waktu pemeriksaan yang sama (6.5 langkah 2). Cara `revoked_at` dibandingkan dengan waktu tersebut mengikuti kebijakan pencabutan yang masih OPEN (Part 2 §12 butir 8).
 - Waktu yang dipakai untuk `expires_at` status verifikasi.
 
-Waktu perangkat approver tidak dipakai untuk keputusan apa pun. Sumber waktu server harus tepercaya. Konfigurasi sinkronisasi waktu belum diverifikasi (UNVERIFIED).
+Waktu perangkat approver tidak dipakai untuk keputusan apa pun. Sumber waktu server harus tepercaya. Konfigurasi sinkronisasi waktu belum diverifikasi (UNVERIFIED). Waktu UTC dari sumber server tepercaya. Toleransi skew nol. Pada fungsi isolasi Stage C, `issued_at` dan `now` diterima sebagai input pemanggil. Provenance dari server belum terbukti (UNVERIFIED) dan belum diuji di produksi. Untuk status verifikasi, `issued_at > now` menghasilkan EXTERNAL. Untuk challenge, `issued_at > now` berarti challenge belum berlaku dan tanda tangan ditolak. Sinkronisasi jam antarnode adalah syarat operasional (9.11). Waktu pemeriksaan (`now`) diambil dari sumber waktu server tepercaya setelah lock challenge diperoleh (6.5 langkah 2), bukan dari permintaan API.
 
 **6.11 Alat penandatangan.** Berjalan di luar aplikasi. Kontraknya:
 - Menerima payload challenge.
-- Mengurai payload dan menampilkan ke approver: `provider_id`, `provider_kind`, endpoint ternormalisasi (host, port, path; tanpa userinfo, karena query dan userinfo sudah ditolak di 4.2), `model_name`, `network_profile_id`, `declared_logging_policy`, `declared_storage_policy`, `declared_retention`, `fingerprint_hash`, `requester_id`, `key_id`, dan batas waktu challenge.
+- Mengurai payload dan menampilkan ke approver: `provider_id`, `provider_kind`, endpoint ternormalisasi (host, port, path; tanpa userinfo, karena query dan userinfo sudah ditolak di 4.2), `model_name`, `network_profile_id`, `declared_logging_policy`, `declared_storage_policy`, `declared_retention`, `fingerprint_hash`, `requester_id` (dibaca dari record challenge yang sama dengan `challenge_id` yang ditandatangani), `key_id`, dan batas waktu challenge (`issued_at` dan `expires_at`, dibaca dari record challenge tepercaya berdasarkan `challenge_id`). Batas waktu ditampilkan, tetapi tidak ditandatangani. Approver hanya dapat memeriksa nilai ini, bukan membuktikan bahwa nilai itu asli. Jaminan keasliannya bergantung pada persyaratan 6.12 yang masih OPEN.
 - Menghitung ulang fingerprint dari field yang ditampilkan. Jika hasilnya tidak sama dengan `fingerprint_hash` dalam payload, alat menolak menandatangani.
 - Meminta konfirmasi eksplisit dari approver.
 - Menandatangani hanya setelah konfirmasi. Kunci privat tidak keluar dari perangkat atau modul pengaman.
 
 Batas: tampilan hanya membantu approver memeriksa konfigurasi yang dideklarasikan. Tampilan tidak membuktikan perilaku provider yang sebenarnya. Rantai pasok alat ini juga harus dikendalikan (UNVERIFIED).
+
+**6.12 Integritas record challenge. OPEN DESIGN REQUIREMENT.** Verifier wajib membaca `requester_id`, `issued_at`, dan `expires_at` dari record challenge yang sama, dalam transaksi yang mengunci baris (6.5 langkah 1). Locking hanya melindungi selama transaksi. Ia tidak menjamin immutability setelah transaksi selesai. Syarat yang harus ditetapkan sebelum implementasi:
+- Hanya proses server yang berwenang yang boleh menulis record, dengan peran basis data terbatas.
+- `requester_id`, `issued_at`, `expires_at`, `challenge_nonce`, dan `fingerprint_hash` harus immutable setelah challenge dibuat.
+- Kolom `state` dikecualikan, karena memiliki transisi yang sah (ONE_SIGNED, CLOSED_VERIFIED, SUPERSEDED, dan EXPIRED; lihat 6.5 dan 6.8).
+- Mekanisme penegakan immutability (constraint, trigger, atau tidak adanya jalur UPDATE untuk kolom tersebut) belum ditetapkan dan belum terbukti (UNVERIFIED).
+- Status: OPEN DESIGN REQUIREMENT. Ini bukan jaminan keamanan yang sudah diterapkan.
+- Perubahan record, jika ada, dicatat di audit.
+- Sumber waktu untuk `issued_at` adalah server (6.10).
+Jika salah satu syarat tidak dapat dibuktikan, record tidak dianggap tepercaya dan tanda tangan ditolak.
+
+**Daftar reason code isolasi Stage C (commit `0c02205`).** Nama di bawah ini sama dengan string di kode. Ini kontrak isolasi, bukan API produksi. Kode yang tidak tercantum di sini tidak ada di kode.
+
+Verifikasi tanda tangan (`providers/approval_signature.py`, `verify_approval` dan helper-nya):
+- Tipe dan format: `payload_type_invalid`, `signature_format_invalid`, `challenge_type_invalid`, `key_type_invalid`, `context_type_invalid`, `time_invalid`, `domain_tag_invalid`, `fingerprint_format_invalid`, `public_key_invalid`, `signature_invalid`.
+- Challenge: `challenge_state_not_open`, `challenge_id_mismatch`, `nonce_mismatch`, `provider_id_mismatch`, `fingerprint_mismatch`, `config_version_mismatch`, `challenge_expired`, `challenge_not_yet_valid`.
+- Kunci dan approver: `key_id_mismatch`, `approver_binding_mismatch`, `key_not_active`, `key_revoked`, `approver_is_requester`, `approver_is_config_changer`, `independence_entry_inactive`.
+- Helper terpisah: `validate_nonce` mengembalikan `nonce_type_invalid` atau `nonce_length_invalid`. `validate_challenge_window` mengembalikan `time_invalid`, `challenge_window_empty`, atau `ttl_exceeds_limit`.
+
+Status efektif (`providers/effective_status.py`, `evaluate_effective_status`):
+- Input dan waktu: `status_missing`, `status_type_invalid`, `snapshot_type_invalid`, `clock_type_invalid`, `clock_not_timezone_aware`, `clock_timezone_error`, `current_config_invalid`, `expiry_type_invalid`, `expiry_not_timezone_aware`, `expiry_timezone_error`, `expired`, `issued_at_type_invalid`, `issued_at_not_timezone_aware`, `issued_at_timezone_error`, `issued_at_in_future`, `validity_window_empty`, `validity_exceeds_limit`.
+- Status dan versi: `status_not_verified`, `unknown_fingerprint_version`, `fingerprint_type_invalid`, `fingerprint_mismatch`, `config_version_type_invalid`, `config_version_mismatch`, `commit_type_invalid`, `commit_not_committed_external`.
+- Bukti persetujuan: `approval_missing`, `approval_type_invalid`, `challenge_not_closed`, `bool_field_invalid`, `approval_fingerprint_mismatch`, `approval_config_version_mismatch`, `approver_count_not_two`, `approvers_not_distinct`, `keys_not_distinct`, `identity_missing`, `register_entry_inactive`, `key_revoked`, `approver_is_requester_or_changer`.
+
+Catatan: `fingerprint_mismatch` dan `key_revoked` muncul di dua modul dengan arti yang sama. `key_revoked` di status efektif bergantung pada boolean dari pemanggil. Pada `verify_approval`, setiap reason menolak tanda tangan. Pada `evaluate_effective_status`, setiap reason membuat status EXTERNAL. Tidak ada reason yang menghasilkan PRIVATE.
 
 ---
 
@@ -310,8 +374,8 @@ Urutan ini memilih risiko yang bisa direkonsiliasi. "Intent tanpa commit lokal" 
 
 **8.4 Rotasi dan pencabutan kunci approver.**
 - Kunci baru dibuat dengan `key_id` baru, didaftarkan lewat 9.4.
-- Kunci lama dicabut dengan `revoked_at`. Dampaknya mengikuti 6.8.
-- Tanda tangan historis tetap tercatat, tetapi tidak lagi menjadi dasar status efektif jika kuncinya dicabut.
+- Kunci lama dicatat sebagai dicabut dengan `revoked_at`. Waktu pencatatan dan waktu berlaku pencabutan belum dibedakan dalam spesifikasi. Dampaknya mengikuti 6.8 dan Part 2 §12 butir 8 (OPEN).
+- Tanda tangan historis tetap tercatat. Apakah tanda tangan itu tetap menjadi dasar status efektif setelah pencabutan belum diputuskan (Part 2 §12 butir 8).
 
 **8.5 Yang tidak boleh dilakukan:**
 - Menyimpan kunci privat approver di aplikasi, repositori, atau basis data.
