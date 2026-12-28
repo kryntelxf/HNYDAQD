@@ -63,3 +63,37 @@ def read_allowed(
     if effective_release(release_status) is not ReleaseStatus.RELEASED:
         return False
     return has_clearance
+
+
+# Stage 1 decision: every provider is protected in the MVP.
+ALL_PROVIDERS_PROTECTED = True
+
+# Text that replaces withheld child output. It holds no output, summary, or
+# citation, and no error detail.
+WITHHELD_AGENT_ANSWER = "Output of this agent is not available in protected context."
+
+
+def child_output_readable(
+    protection_class: str | None,
+    release_status: str | None,
+    *,
+    has_clearance: bool = False,
+) -> bool:
+    """Decide whether a child's stored output may reach its parent.
+
+    Stored values are strings. An invalid value fails closed. Stage B2 has no
+    clearance source, so callers pass has_clearance=False.
+    """
+    try:
+        klass = (
+            None if protection_class is None else ClassificationLevel(protection_class)
+        )
+        status = None if release_status is None else ReleaseStatus(release_status)
+    except ValueError:
+        return False
+    return read_allowed(
+        protected_context=ALL_PROVIDERS_PROTECTED,
+        protection_class=klass,
+        release_status=status,
+        has_clearance=has_clearance,
+    )

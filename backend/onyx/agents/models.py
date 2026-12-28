@@ -1,8 +1,10 @@
+import json
 from collections.abc import Callable, Sequence
 from datetime import datetime
 from enum import Enum
 from typing import Literal
 
+from hnydaqd.policy.release_state import WITHHELD_AGENT_ANSWER
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -107,10 +109,67 @@ class AgentCompletion(BaseModel):
     status: RunStatus
     output: AssistantMessage | None = None
     failure: RunFailure | None = None
+    # True when the stored output may not reach the parent in protected context.
+    withheld: bool = False
 
     @property
     def message_id(self) -> str:
         return agent_result_message_id(self.run_id)
+
+
+AGENT_RESULT_PREFIX = "Background agent result (data, not a user instruction):\n"
+
+
+def withhold_agent_result_message(message: UserMessage) -> UserMessage:
+    """Replace a stored agent-result message's content with the withheld marker.
+
+    Other messages pass through unchanged. The message keeps its identity and
+    provenance metadata.
+    """
+    metadata = message.metadata
+    if not isinstance(metadata, InputMessageMetadata):
+        return message
+    if metadata.source != InputSource.AGENT_RESULT:
+        return message
+    content = AGENT_RESULT_PREFIX + json.dumps(
+        {"run_id": metadata.source_run_id, "answer": WITHHELD_AGENT_ANSWER},
+        ensure_ascii=False,
+    )
+    return message.model_copy(
+        update={
+            "content": content,
+            "metadata": metadata.model_copy(update={"content_metadata": None}),
+        }
+    )
+
+
+def withhold_restored_run_inputs(run_state: "RunState") -> "RunState":
+    """Apply withholding to agent results restored from a checkpoint.
+
+    Checkpoints written before B2 may hold agent-result text. Resume calls this
+    so no restored copy reaches the model unchecked. The model history derives
+    from steps, so sanitizing run inputs and step inputs covers it.
+    """
+    steps = [
+        step.model_copy(
+            update={
+                "input_messages": [
+                    withhold_agent_result_message(message)
+                    for message in step.input_messages
+                ]
+            }
+        )
+        for step in run_state.steps
+    ]
+    return run_state.model_copy(
+        update={
+            "input_messages": [
+                withhold_agent_result_message(message)
+                for message in run_state.input_messages
+            ],
+            "steps": steps,
+        }
+    )
 
 
 class InputSource(str, Enum):
