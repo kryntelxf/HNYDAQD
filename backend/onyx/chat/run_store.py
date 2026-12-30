@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
+from hnydaqd.policy.checkpoint_resume_rules import checkpoint_resume_allowed
 from hnydaqd.policy.mvp_boundary import BoundaryOperation, decide, is_child_run
 from hnydaqd.policy.release_state import WITHHELD_AGENT_ANSWER
 from redis.exceptions import RedisError
@@ -84,6 +85,7 @@ from onyx.db.chat_checkpoint import (
     interrupt_response__no_commit,
     parked_tree_approval_ids,
     publish_checkpoint__no_commit,
+    read_resume_protection__no_commit,
     release_checkpoint_claim__no_commit,
 )
 from onyx.db.chat_inputs import (
@@ -1646,6 +1648,24 @@ class ChatRunStore(RunStore, RunOwnership, AgentDirectory, ToolApprovals):
             if self._owner(response_id) is not None:
                 return None
             with get_session_with_tenant(tenant_id=self.tenant_id) as session:
+                # Refuse before the claim: a refused resume changes no epoch or status.
+                # The gate reads the session that owns this checkpoint, not the root.
+                protection = read_resume_protection__no_commit(
+                    session, saved.message_id
+                )
+                if protection is None:
+                    raise OnyxError(
+                        OnyxErrorCode.PROTECTED_CONTEXT_DENIED,
+                        "Checkpoint session is unavailable",
+                    )
+                protected, statuses = protection
+                if not checkpoint_resume_allowed(
+                    session_protected=protected, release_statuses=statuses
+                ):
+                    raise OnyxError(
+                        OnyxErrorCode.PROTECTED_CONTEXT_DENIED,
+                        "Protected session holds content that blocks this resume",
+                    )
                 checkpoint = claim_checkpoint__no_commit(session, saved.message_id)
                 session.commit()
             if checkpoint is None:

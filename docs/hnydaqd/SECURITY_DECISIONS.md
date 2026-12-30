@@ -90,3 +90,39 @@ Spesifikasi: `PROVIDER_TRUST_SPEC_PART1.md` (bagian 1–8) dan `PROVIDER_TRUST_S
 ### Amendemen Provider Configuration Audit Exception (2026-12-28, revisi 2)
 - Status PRIVATE hanya boleh dihasilkan setelah COMMIT eksternal diakui sink. Lihat Provider Configuration Audit Exception di atas dan `PROVIDER_TRUST_SPEC_PART1.md` 7.3.
 - Tata kelola register kunci publik berstatus usulan. Pemilik register independensi belum ditetapkan dan merupakan penghambat operasional.
+
+## SD-018: DG-1 scope correction (2026-12-31)
+
+Status: PROVISIONAL. Supersedes the scope described in SD-017.
+
+- The gate reads the session that owns the checkpoint: the chat session of the resumed response
+  (`ChatMessage.chat_session_id` of `saved.message_id`). The checkpoint row is keyed by that message.
+  Its question, steps, and the earlier runs of its agent are stored in that session.
+- Root ancestry is not used to choose the session. A child run's session is its own `ChatSession`,
+  linked to its spawning message. The root session is a different session.
+- The read is `read_resume_protection__no_commit` (`onyx/db/chat_checkpoint.py`). It returns None
+  when the response or its session is missing, or when the protection flag is missing. The resume
+  then fails closed with `PROTECTED_CONTEXT_DENIED`.
+- Gate and claim run in one transaction. READ COMMITTED does not lock the rows the gate reads. A writer
+  that commits between the gate read and the claim is not seen. The claim locks the response row only.
+  See the race analysis in the session report. Not claimed safe.
+- Evidence: six application tests in `tests/external_dependency_unit/chat/test_run_store.py`
+  (DG-1 section). NOT EXECUTED in this environment. Pure tests: `test_checkpoint_resume_gate.py`.
+- Summary scope: the summary lookup on the resume path (`find_summary_for_ancestry`) filters on the
+  response's own `chat_session_id`. Compaction writes the summary row into that same session, with
+  `release_status` HELD. The gate therefore reads a status for the summary row.
+- Retry scope: `dispatch_pending_chat_messages` reaches `start_chat_turn`, then the turn that calls
+  `store.resume` (`onyx/chat/execution.py`, around line 684). The gate covers this path because
+  `resume` is the single entry for it. Evidence is by code path. No application test exercises
+  the denied retry.
+
+## Race contract (DG-1, no locks added)
+
+- Current limitation: the gate and the claim share a transaction. READ COMMITTED does not lock the rows
+  the gate reads. A `DISCARDED` write that commits between them is not seen. Atomicity is not claimed.
+- No production writer sets `DISCARDED` today. The risk is latent.
+- Contract: any future production transition to `DISCARDED` must coordinate with checkpoint resume
+  through a shared, consistent locking protocol.
+- Required before that writer ships: an agreed lock order across the session row and the response row,
+  deadlock review across all paths that lock them, and concurrency tests that fail without the lock.
+- Atomicity becomes an acceptance requirement when that writer is introduced.

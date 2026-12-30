@@ -43,6 +43,38 @@ def _lock_response(session: Session, message_id: int) -> ChatMessage:
     return response
 
 
+def read_resume_protection__no_commit(
+    session: Session, response_id: int
+) -> tuple[bool, list[str | None]] | None:
+    """Protection flag and release statuses of the session that owns this response.
+
+    A checkpoint belongs to its response's own chat session. That session holds the
+    response's question and steps, and the earlier runs of the same agent. For a child
+    run that is the child's session. For a root run it is the root session. Root
+    ancestry is not used, because a child's session is not its root's session.
+
+    None when the response or its session cannot be found. The resume gate refuses then.
+    """
+    owner_session_id = session.scalar(
+        select(ChatMessage.chat_session_id).where(ChatMessage.id == response_id)
+    )
+    if owner_session_id is None:
+        return None
+    protected = session.scalar(
+        select(ChatSession.protected_context).where(ChatSession.id == owner_session_id)
+    )
+    if protected is None:
+        return None
+    statuses = list(
+        session.scalars(
+            select(ChatMessage.release_status).where(
+                ChatMessage.chat_session_id == owner_session_id
+            )
+        )
+    )
+    return bool(protected), statuses
+
+
 def publish_checkpoint__no_commit(
     session: Session,
     message_id: int,
