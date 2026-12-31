@@ -12,9 +12,14 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from hnydaqd.config import ClassificationLevel
 from hnydaqd.policy.egress import external_tool_blocked, tool_egress_ceiling
 from hnydaqd.policy.retrieval import MODE_OFF, gate_mode
-from hnydaqd.policy.tool_destination import ToolDestination
+from hnydaqd.policy.tool_destination import (
+    MCP_PROVIDER,
+    ToolDestination,
+    make_tool_destination,
+)
 from sqlalchemy.orm import Session
 
 from onyx.db.engine.sql_engine import get_session_with_current_tenant
@@ -87,6 +92,33 @@ def hnydaqd_external_tool_blocked(
         tool_label=tool_label,
         authorized=authorized,
     )
+
+
+def hnydaqd_sandbox_mcp_blocked(
+    db_session: Session, *, tool_label: str, server_url: str | None
+) -> bool:
+    """True when the sandbox may not send MCP plumbing to this server.
+
+    Sandbox plumbing traffic carries no model-chosen data, so the level is PUBLIC.
+    A TOOL grant for the server URL is still required. Any doubt blocks, including an
+    audit failure. Call this before credentials are resolved or refreshed.
+    """
+    if gate_mode() == MODE_OFF:
+        return False
+    destination = make_tool_destination(MCP_PROVIDER, server_url)
+    if destination is None:
+        return True
+    try:
+        granted = check_tool_destination(
+            db_session,
+            level=ClassificationLevel.PUBLIC.value,
+            destination=destination,
+            tool_label=tool_label,
+        )
+    except Exception:
+        logger.error("HNYDAQD sandbox MCP destination check raised for %s", tool_label)
+        return True
+    return not granted
 
 
 def recheck_tool_egress(guard: ToolEgressGuard | None) -> None:
