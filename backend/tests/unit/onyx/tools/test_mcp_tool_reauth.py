@@ -17,8 +17,12 @@ from onyx.server.features.mcp.models import MCPAuthTemplate
 from onyx.server.metrics.mcp_common import MCPToolCallStatus
 from onyx.tools.models import ToolContext
 from onyx.tools.tool_implementations.mcp.mcp_tool import MCPTool
+from tests.unit.onyx.tools.egress_double import DOUBLE_GUARD
 
 MODULE = "onyx.tools.tool_implementations.mcp.mcp_tool"
+
+
+pytestmark = pytest.mark.usefixtures("tool_egress")
 
 
 def _http_error(status: int) -> httpx.HTTPStatusError:
@@ -90,6 +94,7 @@ def test_only_rejected_user_headers_mark_reauth(
         auth_template=template,
     )
     tool = MCPTool(
+        egress_guard=DOUBLE_GUARD,
         tool_id=1,
         mcp_server=MCPServer(
             id=1,

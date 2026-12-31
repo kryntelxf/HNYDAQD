@@ -27,6 +27,9 @@ from onyx.server.query_and_chat.placement import Placement
 from onyx.server.query_and_chat.streaming_models import CustomToolDelta
 from onyx.tools.models import CustomToolCallSummary, ToolContext
 from onyx.tools.tool_implementations.mcp.mcp_tool import MCPTool
+from tests.unit.onyx.tools.egress_double import DOUBLE_GUARD
+
+pytestmark = pytest.mark.usefixtures("tool_egress")
 
 
 def _reject_non_finite_number(constant: str) -> float:
@@ -54,6 +57,7 @@ def _github_tool(*, user_managed_credentials: bool = False) -> MCPTool:
         oauth_token_endpoint=None,
     )
     return MCPTool(
+        egress_guard=DOUBLE_GUARD,
         tool_id=1,
         mcp_server=server,
         tool_name="list_issues",

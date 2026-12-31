@@ -141,17 +141,21 @@ Separate open issue (not fixed, cause not investigated):
   revocation affects a tool built earlier in the turn. Web fetch has no fixed
   destination, so it is refused. Web search uses only its fixed search endpoint and
   returns snippets. The dynamic crawler content path is refused, with no fallback.
-- Residual window: the recheck and the external send are separate steps. A
-  revocation that commits between them can still let one request through. Closing it
-  needs a lock held across the request. A worker thread can have at most one call in
-  flight at a revocation commit (tested with one worker).
+- Authorization point: the recheck reads the grant in its own statement. A revocation
+  that commits before that statement starts is denied. A revocation that has not
+  committed is not seen, so that execution is allowed. A request that passed the
+  recheck before the revocation commits is not stopped. The recheck does not hold a
+  transaction open across the external call. The residual window is therefore between
+  the recheck and the send. Closing it needs a lock held across the request, which
+  this design does not use. The PostgreSQL test
+  `test_uncommitted_revocation_does_not_affect_check` documents this point.
 - `HNYDAQD_RETRIEVAL_GATE=off` turns off both the construction gate and the
   execution-time recheck. The default is `enforce`, and an unknown value is
   `enforce`. `audit` logs and does not block.
 - The `tool` grant API is `POST /hnydaqd/destination-authorizations` and
   `POST /hnydaqd/destination-authorizations/revoke`. It requires
   `HNYDAQD_DESTINATION_AUTH_MANAGE`, with no admin-panel or superuser bypass. It has no
-  list route. Its PostgreSQL tests have not run in CI.
+  list route. Its PostgreSQL grant tests run in CI only from `backend/hnydaqd/tests_onyx/test_destination_grants_postgres.py`. The older files in `external_dependency_unit` are not run by any workflow.
 - The Alembic chain had two heads at `66c30a3`. A merge revision
   (`e8b3c1a04d27`) joins them. Upgrade, downgrade, and upgrade on PostgreSQL have not
   run here.

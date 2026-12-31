@@ -14,6 +14,9 @@ from onyx.tools.tool_implementations.web_search.models import (
     WebSearchResult,
 )
 from onyx.tools.tool_implementations.web_search.web_search_tool import WebSearchTool
+from tests.unit.onyx.tools.egress_double import DOUBLE_GUARD
+
+pytestmark = pytest.mark.usefixtures("tool_egress")
 
 
 def _make_result(
@@ -22,7 +25,7 @@ def _make_result(
     return WebSearchResult(title=title, link=link, snippet="snippet")
 
 
-def _make_tool(mock_provider: Any) -> WebSearchTool:
+def _make_tool(mock_provider: Any, egress_guard: Any = DOUBLE_GUARD) -> WebSearchTool:
     """Instantiate WebSearchTool with all DB/provider deps mocked out."""
     provider_model = MagicMock()
     provider_model.provider_type = "brave"
@@ -45,7 +48,7 @@ def _make_tool(mock_provider: Any) -> WebSearchTool:
     ):
         mock_session_ctx.return_value.__enter__ = MagicMock(return_value=MagicMock())
         mock_session_ctx.return_value.__exit__ = MagicMock(return_value=False)
-        tool = WebSearchTool(tool_id=1)
+        tool = WebSearchTool(tool_id=1, egress_guard=egress_guard)
 
     return tool
 
@@ -161,3 +164,20 @@ class TestWebSearchToolRunQueryCoercion:
 
         assert "queries: Field required" in str(exc_info.value)
         cast(MagicMock, mock_provider.search).assert_not_called()
+
+
+def test_denied_grant_sends_no_query_to_provider(tool_egress: Any) -> None:
+    provider = MagicMock()
+    tool = _make_tool(provider)
+    tool_egress.allowed = False
+    with pytest.raises(ToolCallException):
+        _run(tool, ["python"])
+    provider.search.assert_not_called()
+
+
+def test_missing_guard_sends_no_query_to_provider() -> None:
+    provider = MagicMock()
+    tool = _make_tool(provider, egress_guard=None)
+    with pytest.raises(ToolCallException):
+        _run(tool, ["python"])
+    provider.search.assert_not_called()
