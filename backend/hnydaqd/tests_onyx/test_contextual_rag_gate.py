@@ -18,7 +18,9 @@ from hnydaqd.providers.router import ProviderRoutingError
 
 class CountingLLM:
     def __init__(self, provider):
-        self.config = SimpleNamespace(model_provider=provider, max_input_tokens=100000)
+        self.config = SimpleNamespace(
+            model_provider=provider, api_base=None, max_input_tokens=100000
+        )
         self.calls = 0
 
     def invoke(self, request, context=None):

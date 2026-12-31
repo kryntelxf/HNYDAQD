@@ -56,7 +56,9 @@ def _document(metadata):
 
 
 def _llm(provider):
-    return SimpleNamespace(config=SimpleNamespace(model_provider=provider))
+    return SimpleNamespace(
+        config=SimpleNamespace(model_provider=provider, api_base=None)
+    )
 
 
 def _managed(level):
