@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, urlencode
 
 import httpx
 import pytest
+from _grants import DestinationGrants
 
 import onyx.server.features.mcp.oauth as mcp_oauth
 from onyx.cache.interface import CacheLockAcquisitionError
@@ -822,3 +823,22 @@ def test_sdk_auth_flow_contention_on_one_event_loop(
     assert len(refresh_posts) == 1
     assert config_data[MCPOAuthKeys.TOKENS.value]["refresh_token"] == "REFRESH_2"
     assert config_data["headers"]["Authorization"] == "Bearer NEW"
+
+
+@pytest.fixture(autouse=True)
+def destinations_granted(
+    destination_grants: DestinationGrants,
+) -> None:
+    """Admin grants for the destinations this module reaches.
+
+    Denied destinations are covered by the PostgreSQL suites, not here.
+    """
+    destination_grants.grant_oauth(
+        "https://github.example.com/oauth/token",
+        "https://github.example.com/oauth/authorize",
+        "https://gitlab.example.com/oauth/token",
+        "https://gitlab.example.com/oauth/authorize",
+    )
+    destination_grants.grant_mcp(
+        "https://mcp.gitlab.example.com/mcp",
+    )

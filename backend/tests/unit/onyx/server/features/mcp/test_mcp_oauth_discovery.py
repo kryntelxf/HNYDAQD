@@ -1,7 +1,9 @@
 import asyncio
+from collections.abc import Callable
 
 import httpx
 import pytest
+from _grants import DestinationGrants
 from mcp.client.auth.exceptions import OAuthRegistrationError
 
 from onyx.error_handling.error_codes import OnyxErrorCode
@@ -30,7 +32,15 @@ def test_discovery_reads_capabilities_without_registration(
     authorize_status: int | None,
     automatic: bool,
     client_metadata: bool | None,
+    destination_grants: DestinationGrants,
+    grant_discovery: Callable[..., None],
 ) -> None:
+    grant_discovery(
+        "https://mcp.example/mcp",
+        challenge_url="https://mcp.example/metadata",
+        issuer_url="https://issuer.example",
+    )
+    destination_grants.grant_oauth("https://issuer.example/authorize")
     requests: list[httpx.Request] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
@@ -107,8 +117,12 @@ def test_private_instance_skips_client_metadata(
 
 @pytest.mark.parametrize("unreachable", [False, True])
 def test_unknown_metadata_does_not_claim_registration_is_unsupported(
-    monkeypatch: pytest.MonkeyPatch, unreachable: bool
+    monkeypatch: pytest.MonkeyPatch,
+    unreachable: bool,
+    grant_discovery: Callable[..., None],
 ) -> None:
+    grant_discovery("https://mcp.example/mcp")
+
     def respond(request: httpx.Request) -> httpx.Response:
         if unreachable:
             raise httpx.ConnectError("private details", request=request)
@@ -183,8 +197,12 @@ def test_discovery_checks_server_management_before_network(
     "metadata_kind", ["wrong_resource", "empty_servers", "invalid_json"]
 )
 def test_invalid_resource_metadata_never_follows_untrusted_issuer(
-    monkeypatch: pytest.MonkeyPatch, metadata_kind: str
+    monkeypatch: pytest.MonkeyPatch,
+    metadata_kind: str,
+    grant_discovery: Callable[..., None],
 ) -> None:
+    # Only the MCP host is granted. The untrusted issuer must never be requested.
+    grant_discovery("https://mcp.example/mcp")
     requested_hosts: list[str] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
@@ -222,8 +240,12 @@ def test_invalid_resource_metadata_never_follows_untrusted_issuer(
 
 @pytest.mark.parametrize("failure", ["server_error", "timeout"])
 def test_provider_outage_is_unknown_not_unsupported(
-    monkeypatch: pytest.MonkeyPatch, failure: str
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+    grant_discovery: Callable[..., None],
 ) -> None:
+    grant_discovery("https://mcp.example/mcp")
+
     def respond(request: httpx.Request) -> httpx.Response:
         if failure == "timeout":
             raise httpx.ReadTimeout("secret upstream URL", request=request)
@@ -243,7 +265,9 @@ def test_provider_outage_is_unknown_not_unsupported(
 
 @pytest.mark.parametrize("hop", ["challenge", "redirect"])
 def test_discovery_blocks_metadata_network_hops_without_exposing_internal_url(
-    monkeypatch: pytest.MonkeyPatch, hop: str
+    monkeypatch: pytest.MonkeyPatch,
+    hop: str,
+    grant_discovery: Callable[..., None],
 ) -> None:
     from onyx.server.features.mcp import ssrf
     from onyx.server.security.store import _build_env_defaults
@@ -251,6 +275,10 @@ def test_discovery_blocks_metadata_network_hops_without_exposing_internal_url(
     monkeypatch.setattr(ssrf, "get_security_settings", _build_env_defaults)
     requests: list[str] = []
     blocked_url = "http://169.254.169.254/latest/meta-data/"
+    # The grant check runs before the SSRF check, so both hops are granted.
+    # The SSRF policy must still block the metadata address.
+    grant_discovery("https://8.8.8.8/mcp")
+    grant_discovery("https://8.8.8.8/mcp", challenge_url=blocked_url)
 
     async def respond(
         _transport: httpx.AsyncHTTPTransport, request: httpx.Request
@@ -298,7 +326,9 @@ def test_oauth_error_classification_never_exposes_upstream_details(
 
 @pytest.mark.parametrize("outcome", ["allowed", "forbidden", "missing"])
 def test_discovery_route_authorizes_in_worker_and_closes_session_before_http(
-    monkeypatch: pytest.MonkeyPatch, outcome: str
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
+    destination_grants: DestinationGrants,
 ) -> None:
     import threading
     from contextlib import contextmanager
@@ -316,6 +346,7 @@ def test_discovery_route_authorizes_in_worker_and_closes_session_before_http(
     from onyx.server.features.mcp import api
     from onyx.server.features.mcp.models import MCPOAuthDiscoveryResponse
 
+    destination_grants.grant_mcp("https://example.com/mcp")
     app = FastAPI()
     app.include_router(api.admin_router)
     register_onyx_exception_handlers(app)

@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 import pytest
+from _grants import DestinationGrants
 from sqlalchemy.orm import Session
 
 from onyx.db import mcp as mcp_db
@@ -413,3 +414,16 @@ def test_unexpected_validator_failure_propagates(user: User, db: MagicMock) -> N
         tool_api.update_custom_tool(
             1, CustomToolUpdate(definition=_tool_definition()), db, user
         )
+
+
+@pytest.fixture(autouse=True)
+def destinations_granted(
+    destination_grants: DestinationGrants,
+) -> None:
+    """Admin grants for the destinations this module reaches.
+
+    Denied destinations are covered by the PostgreSQL suites, not here.
+    """
+    destination_grants.grant_mcp(
+        "https://example.com/mcp",
+    )

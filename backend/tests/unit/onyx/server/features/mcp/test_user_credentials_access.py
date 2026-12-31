@@ -2,6 +2,7 @@ from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
+from _grants import DestinationGrants
 from sqlalchemy.orm import Session
 
 from onyx.db.enums import (
@@ -122,3 +123,16 @@ def test_accessible_member_saves_only_their_validated_credentials(
     assert response.authenticated is True
     assert response.validation_tested is True
     assert response.server_id == 42
+
+
+@pytest.fixture(autouse=True)
+def destinations_granted(
+    destination_grants: DestinationGrants,
+) -> None:
+    """Admin grants for the destinations this module reaches.
+
+    Denied destinations are covered by the PostgreSQL suites, not here.
+    """
+    destination_grants.grant_mcp(
+        "https://example.com/mcp",
+    )
