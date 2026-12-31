@@ -87,8 +87,12 @@ def test_chat_mcp_tools_without_grant_are_refused_before_credentials(
         patch(f"{MODULE}.get_mcp_server_user_preferences", return_value={}),
         patch(f"{MODULE}.get_tool_user_preferences", return_value={}),
         patch(f"{MODULE}.user_can_access_mcp_server", return_value=True),
-        # The gate refuses: no grant exists for this server URL.
-        patch(f"{MODULE}.hnydaqd_external_tool_blocked", return_value=True) as gate,
+        # The gate refuses: no grant exists for this server URL. construct_tools imports
+        # the gate inside the function, so the patch targets the defining module.
+        patch(
+            "onyx.tools.hnydaqd_egress_guard.hnydaqd_external_tool_blocked",
+            return_value=True,
+        ) as gate,
     ):
         result = construct_tools(
             configuration=configuration,

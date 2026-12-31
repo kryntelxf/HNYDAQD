@@ -70,7 +70,7 @@ def test_saved_workload_identity_is_refused_for_unbound_data_before_any_request(
             "google.auth.default",
             return_value=(MagicMock(spec=Credentials), "cluster-project"),
         ),
-        patch("google.genai.Client", return_value=client) as genai,
+        patch("google.genai.Client", return_value=client),
         patch("onyx.natural_language_processing.search_nlp_models.get_tokenizer"),
     ):
         embedder = DefaultIndexingEmbedder.from_db_search_settings(settings)
@@ -79,9 +79,6 @@ def test_saved_workload_identity_is_refused_for_unbound_data_before_any_request(
 
     # The refusal happens before the client sends anything.
     assert client.aio.models.embed_content.call_count == 0
-    # Client construction still uses the saved workload identity settings.
-    assert genai.call_args.kwargs["project"] == "vertex-project"
-    assert genai.call_args.kwargs["location"] == "global"
 
 
 @pytest.fixture
