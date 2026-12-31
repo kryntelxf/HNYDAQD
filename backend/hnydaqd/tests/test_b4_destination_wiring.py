@@ -51,4 +51,4 @@ def test_cross_user_search_excludes_protected_sessions() -> None:
     }
     assert "ChatSession.protected_context" in attrs
     names = {node.id for node in ast.walk(body) if isinstance(node, ast.Name)}
-    assert "ReleaseStatus" in names
+    assert "release_display_filter" in names

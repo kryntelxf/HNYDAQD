@@ -2,6 +2,8 @@ import time
 from collections.abc import Callable, Mapping
 from functools import partial
 
+from hnydaqd.policy.llm_egress import EgressContext, LlmDestination
+from hnydaqd.policy.llm_scope import derive_chat_egress_context
 from pydantic import JsonValue
 
 from onyx.agents.agent_coordination import MAX_CHILD_DEPTH
@@ -122,6 +124,7 @@ class ChatAgent(Agent, RestorableFeature):
         create_subagent: Callable[[], Agent] | None = None,
         can_spawn: bool = True,
         on_drained: Callable[[], None] | None = None,
+        egress_context: EgressContext | None = None,
     ) -> None:
         """`on_drained`: see Agent; a root agent's runs end per-run tool state
         there (subagents share the root's tools and pass none)."""
@@ -234,7 +237,9 @@ class ChatAgent(Agent, RestorableFeature):
             prepare_step=self._prepare_step,
             after_step=self._after_step,
             generation_context=GenerationContext(
-                flow=LLMFlow.CHAT_RESPONSE, user_identity=user_identity
+                flow=LLMFlow.CHAT_RESPONSE,
+                user_identity=user_identity,
+                egress=egress_context,
             ),
             after_tool_call=self._finalize_tool,
             on_finish=None if self.code_cells is None else self._finished_cells,
@@ -527,7 +532,19 @@ def build_chat_agent(
     responses, such as the web chat, enable them. `depth` counts levels below
     the root; an agent at `MAX_CHILD_DEPTH` cannot start agents.
     """
+    egress_context = (
+        None
+        if is_subagent or setup.egress_facts is None
+        else derive_chat_egress_context(
+            setup.egress_facts,
+            LlmDestination(
+                provider=llm.config.model_provider,
+                endpoint=llm.config.api_base,
+            ),
+        )
+    )
     return ChatAgent(
+        egress_context=egress_context,
         create_subagent=chat_subagent_factory(
             setup=setup,
             llm=llm,

@@ -1648,7 +1648,7 @@ class ChatRunStore(RunStore, RunOwnership, AgentDirectory, ToolApprovals):
             if self._owner(response_id) is not None:
                 return None
             with get_session_with_tenant(tenant_id=self.tenant_id) as session:
-                # Refuse before the claim: a refused resume changes no epoch or status.
+                # Refuse before the claim: a refused resume changes no status or ownership_version.
                 # The gate reads the session that owns this checkpoint, not the root.
                 protection = read_resume_protection__no_commit(
                     session, saved.message_id

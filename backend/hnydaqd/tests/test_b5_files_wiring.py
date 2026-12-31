@@ -46,8 +46,9 @@ def test_python_and_custom_tools_are_disabled_for_protected_providers() -> None:
 
 
 def test_chat_file_owner_branch_requires_released_message() -> None:
+    # Owner and share both pass the shared release filter (SD-019).
     body = _function(_tree("onyx/access/access.py"), "user_can_access_chat_file")
-    assert "_released_message_condition" in _names(body)
+    assert "release_display_filter" in _names(body)
 
 
 def test_public_share_never_exposes_a_protected_session() -> None:

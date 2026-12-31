@@ -1,6 +1,11 @@
 import json
 from typing import Any, cast
 
+from hnydaqd.policy.outbound_slack import (
+    ContentOrigin,
+    slack_destination_authorized,
+    slack_outbound_allowed,
+)
 from hnydaqd.policy.release_state import external_destination_readable
 from slack_sdk import WebClient
 from slack_sdk.models.blocks import SectionBlock
@@ -251,10 +256,18 @@ def handle_publish_ephemeral_message_button(
 
         # Slack is an external destination. Protected content never goes there (B4).
         chat_session = db_session.get(ChatSession, chat_message.chat_session_id)
+        session_protected = chat_session is None or chat_session.protected_context
         if not external_destination_readable(
             chat_message.protection_class,
             chat_message.release_status,
-            session_protected=chat_session is None or chat_session.protected_context,
+            session_protected=session_protected,
+        ) or not slack_outbound_allowed(
+            # Stored messages carry no origin yet, so origin is UNKNOWN (SD-021).
+            origin=ContentOrigin.UNKNOWN,
+            classification=chat_message.protection_class,
+            release_status=chat_message.release_status,
+            session_protected=session_protected,
+            destination_authorized=slack_destination_authorized(),
         ):
             raise OnyxError(
                 OnyxErrorCode.PROTECTED_CONTEXT_DENIED,

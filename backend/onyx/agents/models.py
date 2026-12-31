@@ -176,6 +176,34 @@ class InputSource(str, Enum):
     HUMAN = "human"
     AGENT = "agent"
     AGENT_RESULT = "agent_result"
+    # No trusted source is recorded. Never treated as HUMAN or AGENT (SD-026).
+    UNKNOWN = "unknown"
+
+
+def input_source_of(metadata: object) -> InputSource:
+    """Source of an accepted input. Only recorded input metadata establishes it.
+
+    Metadata without InputMessageMetadata, including first-turn user text, is
+    UNKNOWN. It is never inferred as HUMAN.
+    """
+    if isinstance(metadata, InputMessageMetadata):
+        return metadata.source
+    return InputSource.UNKNOWN
+
+
+def shows_as_user_message(source: InputSource) -> bool:
+    """Whether the user's own message is displayed. Display, not trust."""
+    return source in (InputSource.HUMAN, InputSource.UNKNOWN)
+
+
+def source_may_change(stored: InputSource, incoming: InputSource) -> bool:
+    """Whether a saved input's source may change on re-save.
+
+    A legacy HUMAN fallback may be downgraded to UNKNOWN. Nothing may be upgraded.
+    """
+    if stored is incoming:
+        return True
+    return stored is InputSource.HUMAN and incoming is InputSource.UNKNOWN
 
 
 class InputMessageMetadata(BaseModel):

@@ -16,7 +16,7 @@ BACKEND = Path(__file__).resolve().parents[2]
 RUN_STORE = BACKEND / "onyx" / "chat" / "run_store.py"
 
 
-@pytest.mark.parametrize("status", ["HELD", "RELEASED"])
+@pytest.mark.parametrize("status", ["RELEASED"])
 def test_protected_session_with_readable_statuses_resumes(status: str) -> None:
     assert checkpoint_resume_allowed(
         session_protected=True, release_statuses=[status, status]
@@ -45,8 +45,9 @@ def test_missing_status_refuses_in_protected_session() -> None:
     )
 
 
-def test_missing_status_keeps_legacy_resume_when_unprotected() -> None:
-    assert checkpoint_resume_allowed(
+def test_missing_status_refuses_resume_when_unprotected() -> None:
+    # NULL refuses in every session: a resume sends content to a model (SD-019).
+    assert not checkpoint_resume_allowed(
         session_protected=False, release_statuses=[None, None]
     )
 

@@ -6,9 +6,11 @@ checkpoint. Removing it is not possible, so the resume path refuses instead.
 
 Rules:
 - A protected session with any DISCARDED message refuses the resume.
-- A protected session with a missing or unknown release status refuses the resume.
-- An unprotected session keeps its legacy behavior. DISCARDED and unknown values still
-  refuse, because nothing may be restored from them.
+- A missing (NULL) release status refuses the resume in every session. A resume
+  sends the restored content to a model, and no authorization proves that
+  unclassified content may do so (SD-019).
+- HELD, DISCARDED, and unknown values refuse in every session. A session flag never
+  overrides them.
 
 A refused resume leaves the response parked. Nothing is revived. Only an explicit
 decision by the owner can change that, and that decision is outside this rule.
@@ -27,15 +29,15 @@ def checkpoint_resume_allowed(
     release_statuses: Iterable[str | None],
 ) -> bool:
     """True only when no message of the session blocks the resume."""
+    # The rule no longer depends on the session flag. Callers still pass it.
+    del session_protected
     for raw in release_statuses:
         if raw is None:
-            if session_protected:
-                return False
-            continue
+            return False
         try:
             status = ReleaseStatus(raw)
         except ValueError:
             return False
-        if status is ReleaseStatus.DISCARDED:
+        if status in (ReleaseStatus.HELD, ReleaseStatus.DISCARDED):
             return False
     return True

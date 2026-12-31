@@ -57,3 +57,28 @@ classification happen before content reaches a model, tool, or provider.
 - Compromise of the host, the process memory, or the master key.
 - Operator misconfiguration (for example listing an external provider as private).
 - Everything marked "not audited" above.
+
+## Slack outbound (SD-021)
+
+- Threat: protected or `RAW_SECRET` content leaves through Slack. Entry points: regular bot answer, the
+  SHOW_EVERYONE button. Mitigation: `slack_outbound_allowed` with no verified destination authorization,
+  so both paths deny. Residual: the gate depends on the destination decision staying `False` until approved.
+- Threat: a client sets provenance or classification. Mitigation: no request field exists. Residual: origin is not stored yet.
+
+## LLM provider egress (SD-022)
+
+- Threat: protected content reaches an LLM provider through chat, streaming, agent, tool, secondary, or fallback calls.
+  Mitigation: one gate at the start of `LitellmLLM._completion`, with a per-request scope. No scope denies.
+- Threat: a configured provider name is treated as approval. Mitigation: no verified store; environment is not authorization.
+- Residual: other transports (embedding, image, rerank, voice, tools, sandbox) are not gated yet.
+
+## Chat turn egress context (SD-024)
+
+- Threat: a stale or foreign context reaches a provider stream. Mitigation: facts come from the session
+  owner check and per-message history checks. Derivation requires identity, tenant, and owner match.
+- Threat: a context stays active between yields and leaks into consumer code. Mitigation: the scope wraps
+  only the factory and each `next()`. Lifecycle tests cover exceptions, early close, and cancellation.
+- Threat: provenance is assumed. Mitigation: `provenance_trusted` is always `False` until an origin store
+  is verified.
+- Residual: the new user message stamp is a constant, not a read-back value. Subagents, restoration, and
+  secondary flows deny. Database-backed loading is not yet executed.

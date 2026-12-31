@@ -6,6 +6,7 @@ from uuid import UUID
 from hnydaqd.policy.release_state import (
     STAMP_PROTECTION,
     STAMP_STATUS,
+    copy_provenance,
     history_readable,
 )
 from pydantic import TypeAdapter
@@ -69,6 +70,7 @@ from onyx.db.models import (
 )
 from onyx.db.models import SearchDoc as DBSearchDoc
 from onyx.db.persona import get_best_persona_id_for_user
+from onyx.db.release_state_filters import release_display_filter
 from onyx.error_handling.error_codes import OnyxErrorCode
 from onyx.error_handling.exceptions import OnyxError
 from onyx.file_store.constants import AGENT_CHECKPOINT_FILE_PREFIX
@@ -710,6 +712,14 @@ def add_chats_to_session_from_slack_thread(
     ):
         if chat_message.message_type == MessageType.SYSTEM:
             continue
+        # Copy only RELEASED content with a known class. The copy keeps the source's
+        # values (SD-020). NULL or HELD content never passes here.
+        if not history_readable(
+            chat_message.protection_class,
+            chat_message.release_status,
+            session_protected=True,
+        ):
+            continue
         reasoning = get_chat_message_reasoning(chat_message)
         new_root_message = create_new_chat_message(
             db_session=db_session,
@@ -722,6 +732,7 @@ def add_chats_to_session_from_slack_thread(
             message_type=chat_message.message_type,
             reasoning_tokens=reasoning,
             commit=False,
+            copied_from=chat_message,
         )
     db_session.commit()
 
@@ -779,6 +790,9 @@ def get_chat_messages_by_session(
     prefetch_tool_call_search_docs: bool = False,
     # Load only these messages (one page of the session); None loads all.
     message_ids: Collection[int] | None = None,
+    # Display reads keep only messages that the release gate shows (SD-019).
+    # Provider context leaves this off, so history_readable denies in one place.
+    release_visible_only: bool = False,
 ) -> list[ChatMessage]:
     if not skip_permission_check:
         # bug if we ever call this expecting the permission check to not be skipped
@@ -797,6 +811,8 @@ def get_chat_messages_by_session(
     )
     if message_ids is not None:
         stmt = stmt.where(ChatMessage.id.in_(message_ids))
+    if release_visible_only:
+        stmt = stmt.where(release_display_filter())
 
     if prefetch_message_details:
         stmt = stmt.options(
@@ -1165,7 +1181,19 @@ def create_new_chat_message(
     commit: bool = True,
     reserved_message_id: int | None = None,
     reasoning_tokens: str | None = None,
+    # Set only for a copy. The copy keeps this message's classification and
+    # release status instead of the stamp (SD-020). Validated before any write.
+    copied_from: ChatMessage | None = None,
 ) -> ChatMessage:
+    if copied_from is not None:
+        if reserved_message_id is not None:
+            raise ValueError("A copy cannot reuse an existing message row")
+        protection_class, release_status = copy_provenance(
+            copied_from.protection_class, copied_from.release_status
+        )
+    else:
+        protection_class = STAMP_PROTECTION.value
+        release_status = STAMP_STATUS.value
     if reserved_message_id is not None:
         # Edit existing message
         existing_message = db_session.query(ChatMessage).get(reserved_message_id)
@@ -1197,8 +1225,8 @@ def create_new_chat_message(
             skill_messages=skill_messages or [],
             error=error,
             reasoning_tokens=reasoning_tokens,
-            protection_class=STAMP_PROTECTION.value,
-            release_status=STAMP_STATUS.value,
+            protection_class=protection_class,
+            release_status=release_status,
         )
         db_session.add(new_chat_message)
 

@@ -17,6 +17,8 @@ from onyx.agents.models import (
     StepRecord,
     ToolExecutionRecord,
     agent_result_message_id,
+    input_source_of,
+    source_may_change,
 )
 from onyx.chat.mention_models import PickedSkillMessage
 from onyx.chat.models import (
@@ -929,6 +931,20 @@ def _invoking_message_id(invocation: ToolCall) -> str:
     return row.id
 
 
+def _same_accepted_inputs(
+    stored: list[AcceptedChatInput], incoming: list[AcceptedChatInput]
+) -> bool:
+    """Equal content; a legacy HUMAN source may become UNKNOWN (SD-026)."""
+    if len(stored) != len(incoming):
+        return False
+    for old, new in zip(stored, incoming, strict=True):
+        if not source_may_change(old.source, new.source):
+            return False
+        if old.model_dump(exclude={"source"}) != new.model_dump(exclude={"source"}):
+            return False
+    return True
+
+
 def _accepted_inputs(messages: list[UserMessage]) -> list[AcceptedChatInput]:
     # A picked skill's message is saved with the input that picked it.
     skills = {message.id: message for message in messages if is_input_context(message)}
@@ -959,9 +975,7 @@ def _accepted_inputs(messages: list[UserMessage]) -> list[AcceptedChatInput]:
         inputs.append(
             AcceptedChatInput(
                 id=sanitize_string(message.id),
-                source=origin.source
-                if isinstance(origin, InputMessageMetadata)
-                else InputSource.HUMAN,
+                source=input_source_of(origin),
                 source_run_id=origin.source_run_id
                 if isinstance(origin, InputMessageMetadata)
                 else None,
@@ -1074,7 +1088,7 @@ def write_response_items(
             response.response_items.append(row)
         row.message = message
         inputs = _accepted_inputs(step.input_messages)
-        if row.inputs and row.inputs != inputs:
+        if row.inputs and not _same_accepted_inputs(row.inputs, inputs):
             raise ValueError("Accepted inputs cannot change")
         row.inputs = inputs
         row.generation_status = step.generation_status

@@ -2,6 +2,13 @@ import functools
 from collections.abc import Callable
 from typing import Any, Optional, TypeVar
 
+from hnydaqd.config import ClassificationLevel
+from hnydaqd.policy.outbound_slack import (
+    ContentOrigin,
+    slack_destination_authorized,
+    slack_outbound_allowed,
+)
+from hnydaqd.policy.release_state import ReleaseStatus
 from slack_sdk import WebClient
 from sqlalchemy.orm import Session
 
@@ -48,6 +55,11 @@ srl = SlackRateLimiter()
 RT = TypeVar("RT")  # return type
 
 SLACK_PERSONA_ACCESS_DENIED_MESSAGE = "You don't have access to the Agent that the bot is configured with in this channel."
+
+
+PROTECTED_ANSWER_NOTICE = (
+    "Onyx cannot send this answer to Slack. Protected content is not sent to Slack."
+)
 
 
 def resolve_channel_references(
@@ -511,6 +523,27 @@ def handle_regular_answer(
     else:
         offer_ephemeral_publication = False
         skip_ai_feedback = False
+
+    # Slack has no verified destination authorization (SD-021). Send a notice only.
+    # The answer's session is treated as protected: bot sessions are created protected
+    # (chat_utils), and an unknown session also denies.
+    if not slack_outbound_allowed(
+        origin=ContentOrigin.MODEL_GENERATED,
+        classification=ClassificationLevel.RAW_SECRET.value,
+        release_status=ReleaseStatus.RELEASED.value,
+        session_protected=True,
+        destination_authorized=slack_destination_authorized(),
+    ):
+        respond_in_thread_or_channel(
+            client=client,
+            channel=channel,
+            receiver_ids=target_receiver_ids,
+            text=PROTECTED_ANSWER_NOTICE,
+            thread_ts=target_thread_ts,
+            unfurl=False,
+            send_as_ephemeral=send_as_ephemeral,
+        )
+        return True
 
     all_blocks = build_slack_response_blocks(
         message_info=message_info,

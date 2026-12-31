@@ -112,7 +112,9 @@ def _parse_stored(
 ) -> tuple[ClassificationLevel | None, ReleaseStatus | None] | None:
     """Parse stored strings. Return None when a value is invalid."""
     try:
-        klass = None if protection_class is None else ClassificationLevel(protection_class)
+        klass = (
+            None if protection_class is None else ClassificationLevel(protection_class)
+        )
         status = None if release_status is None else ReleaseStatus(release_status)
     except ValueError:
         return None
@@ -127,16 +129,19 @@ def history_readable(
 ) -> bool:
     """Decide whether a stored message may enter model history for its own session.
 
-    Outside a protected session, the predicate does not restrict. Inside one, a
-    message is readable only with a known class and RELEASED status. The reader
-    is the same session, so it has clearance.
+    This predicate feeds provider context. NULL denies in every session: no
+    authorization proves that unclassified history may leave HNYDAQD. HELD,
+    DISCARDED, and unknown values deny too. A RELEASED message is readable
+    outside a protected session. Inside one, it needs a known class.
     """
-    if not session_protected:
-        return True
     parsed = _parse_stored(protection_class, release_status)
     if parsed is None:
         return False
     klass, status = parsed
+    if status is None or status in (ReleaseStatus.HELD, ReleaseStatus.DISCARDED):
+        return False
+    if not session_protected:
+        return True
     return read_allowed(
         protected_context=True,
         protection_class=klass,
@@ -154,18 +159,65 @@ def external_destination_readable(
     """Decide whether content may leave HNYDAQD for an external destination.
 
     An external destination such as Slack has no clearance. Protected content
-    never goes there, even when RELEASED. Unprotected content keeps its current
-    behavior.
+    never goes there, even when RELEASED. NULL, HELD, DISCARDED, and unknown
+    values deny in every session.
     """
-    if not session_protected:
-        return True
     parsed = _parse_stored(protection_class, release_status)
     if parsed is None:
         return False
     klass, status = parsed
+    if status is None or status in (ReleaseStatus.HELD, ReleaseStatus.DISCARDED):
+        return False
+    if not session_protected:
+        return True
     return read_allowed(
         protected_context=True,
         protection_class=klass,
         release_status=status,
         has_clearance=False,
     )
+
+
+def copy_provenance(
+    protection_class: str | None,
+    release_status: str | None,
+) -> tuple[str, str]:
+    """Return the classification and status that a copied message keeps.
+
+    A copy keeps its source's values. It never gains a higher classification, and
+    it never gets a new release decision. Only RELEASED content with a known class
+    may be copied. Any other source raises before the caller writes a row (SD-020).
+    """
+    if not history_readable(protection_class, release_status, session_protected=True):
+        raise ValueError("Source message may not be copied")
+    parsed = _parse_stored(protection_class, release_status)
+    if parsed is None:
+        raise ValueError("Source message may not be copied")
+    klass, status = parsed
+    if klass is None or status is None:
+        raise ValueError("Source message may not be copied")
+    return klass.value, status.value
+
+
+def display_readable(
+    protection_class: str | None,
+    release_status: str | None,
+    *,
+    session_protected: bool,
+) -> bool:
+    """Decide whether a stored message may be shown to a reader of its session.
+
+    This mirrors release_display_filter() in onyx/db/release_state_filters.py.
+    Display of legacy NULL history is kept for ACL-checked reads. NULL never
+    counts as RELEASED, and it never enters provider context.
+    HELD, DISCARDED, and unknown values stay hidden everywhere.
+    """
+    parsed = _parse_stored(protection_class, release_status)
+    if parsed is None:
+        return False
+    klass, status = parsed
+    if status is None:
+        return not session_protected
+    if status is ReleaseStatus.RELEASED:
+        return not session_protected or klass is not None
+    return False

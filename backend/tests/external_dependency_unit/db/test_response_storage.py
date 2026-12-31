@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from pydantic import BaseModel
-from sqlalchemy import delete, event, func, inspect, select, update
+from sqlalchemy import delete, event, func, inspect, select, text, update
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.unitofwork import UOWTransaction
 
@@ -67,8 +67,14 @@ from onyx.chat.models import (
     accepted_input_messages,
     picked_skill_messages,
 )
-from onyx.chat.presentation import ResponsePresenter, project_response, replay_response
+from onyx.chat.presentation import (
+    ResponsePresenter,
+    project_response,
+    replay_response,
+    user_message_packets,
+)
 from onyx.chat.process_message import read_repaired_chat_inbox
+from onyx.chat.renderer import ResponseLayout
 from onyx.chat.response import response_record, response_snapshot
 from onyx.chat.run_store import ChatRunStore
 from onyx.chat.tool_results import tool_result_sources
@@ -179,6 +185,7 @@ from onyx.server.query_and_chat.streaming_models import (
     PythonToolDelta,
     SearchToolDocumentsDelta,
     SearchToolQueriesDelta,
+    UserMessagePacket,
 )
 from onyx.tools.models import (
     CustomToolCallSummary,
@@ -4467,3 +4474,214 @@ def test_a_result_stopped_by_the_user_does_not_wake_its_reader(
     )[1]
     assert result.failure is not None
     assert not result.wakes_recipient
+
+
+def _input_turn(response: ChatMessage, inputs: list[UserMessage]) -> ResponseRecord:
+    record = _record(response)
+    record.steps = _steps(
+        record.run_id, [AssistantMessage(content=[TextContent(text="Answer")])]
+    )
+    record.steps[0].input_messages = inputs
+    return record
+
+
+def _accepted(
+    message_id: str, source: InputSource, content: str, run_id: str | None = None
+) -> UserMessage:
+    return UserMessage(
+        id=message_id,
+        content=content,
+        metadata=InputMessageMetadata(source=source, source_run_id=run_id),
+    )
+
+
+def _stored_input_sources(
+    db_session: Session, response: ChatMessage
+) -> list[list[str]]:
+    """Raw JSONB `source` values, read past the ORM decoder."""
+    rows: list[list[dict[str, str]]] = list(
+        db_session.execute(
+            text(
+                "SELECT inputs FROM chat_response_item "
+                "WHERE chat_message_id = :message_id ORDER BY step_index"
+            ),
+            {"message_id": response.id},
+        )
+        .scalars()
+        .all()
+    )
+    return [[item["source"] for item in row] for row in rows]
+
+
+def _restored_inputs(db_session: Session, response: ChatMessage) -> list[UserMessage]:
+    db_session.expire(response)
+    return [
+        message
+        for step in read_response_steps(response)
+        for message in step.input_messages
+    ]
+
+
+def _metadata(message: UserMessage) -> InputMessageMetadata:
+    assert isinstance(message.metadata, InputMessageMetadata)
+    return message.metadata
+
+
+def test_unknown_input_source_persists_and_reloads(
+    db_session: Session, conversation: ChatSession
+) -> None:
+    response = _response(db_session, conversation)
+    _save(
+        db_session,
+        response,
+        _input_turn(
+            response,
+            [_accepted("input-unknown", InputSource.UNKNOWN, "Legacy question")],
+        ),
+    )
+
+    assert _stored_input_sources(db_session, response) == [["unknown"]]
+    [restored] = _restored_inputs(db_session, response)
+    assert restored.id == "input-unknown"
+    assert restored.text == "Legacy question"
+    assert _metadata(restored).source is InputSource.UNKNOWN
+
+
+def test_human_input_is_downgraded_to_unknown_on_resave(
+    db_session: Session, conversation: ChatSession
+) -> None:
+    response = _response(db_session, conversation)
+    _save(
+        db_session,
+        response,
+        _input_turn(
+            response, [_accepted("input-1", InputSource.HUMAN, "Compare vendors")]
+        ),
+    )
+    assert _stored_input_sources(db_session, response) == [["human"]]
+
+    _save(
+        db_session,
+        response,
+        _input_turn(
+            response, [_accepted("input-1", InputSource.UNKNOWN, "Compare vendors")]
+        ),
+    )
+
+    assert _stored_input_sources(db_session, response) == [["unknown"]]
+    [restored] = _restored_inputs(db_session, response)
+    assert restored.text == "Compare vendors"
+    assert _metadata(restored).source is InputSource.UNKNOWN
+
+
+def test_downgrade_keeps_order_content_run_id_and_other_sources(
+    db_session: Session, conversation: ChatSession
+) -> None:
+    response = _response(db_session, conversation)
+    _save(
+        db_session,
+        response,
+        _input_turn(
+            response,
+            [
+                _accepted("first", InputSource.HUMAN, "Focus on latency"),
+                _accepted(
+                    "result", InputSource.AGENT_RESULT, "Vendor A is faster", "7"
+                ),
+            ],
+        ),
+    )
+
+    _save(
+        db_session,
+        response,
+        _input_turn(
+            response,
+            [
+                _accepted("first", InputSource.UNKNOWN, "Focus on latency"),
+                _accepted(
+                    "result", InputSource.AGENT_RESULT, "Vendor A is faster", "7"
+                ),
+            ],
+        ),
+    )
+
+    assert _stored_input_sources(db_session, response) == [
+        [InputSource.UNKNOWN.value, InputSource.AGENT_RESULT.value]
+    ]
+    restored = _restored_inputs(db_session, response)
+    assert [message.id for message in restored] == ["first", "result"]
+    assert [message.text for message in restored] == [
+        "Focus on latency",
+        "Vendor A is faster",
+    ]
+    assert [_metadata(message).source for message in restored] == [
+        InputSource.UNKNOWN,
+        InputSource.AGENT_RESULT,
+    ]
+    assert _metadata(restored[0]).source_run_id is None
+    assert _metadata(restored[1]).source_run_id == "7"
+
+
+@pytest.mark.parametrize(
+    ("stored", "incoming"),
+    [
+        (InputSource.UNKNOWN, InputSource.HUMAN),
+        (InputSource.AGENT_RESULT, InputSource.UNKNOWN),
+    ],
+)
+def test_stored_source_cannot_be_promoted_or_non_human_downgraded(
+    db_session: Session,
+    conversation: ChatSession,
+    stored: InputSource,
+    incoming: InputSource,
+) -> None:
+    response = _response(db_session, conversation)
+    run_id = "7" if stored is InputSource.AGENT_RESULT else None
+    _save(
+        db_session,
+        response,
+        _input_turn(response, [_accepted("input-1", stored, "Question", run_id)]),
+    )
+
+    # A savepoint keeps the stored row for the read-back after the refused write.
+    with pytest.raises(ValueError, match="Accepted inputs cannot change"):
+        with db_session.begin_nested():
+            _save(
+                db_session,
+                response,
+                _input_turn(
+                    response, [_accepted("input-1", incoming, "Question", run_id)]
+                ),
+            )
+
+    assert _stored_input_sources(db_session, response) == [[stored.value]]
+
+
+def test_replayed_unknown_input_is_shown_as_a_user_message(
+    db_session: Session, conversation: ChatSession
+) -> None:
+    response = _response(db_session, conversation)
+    _save(
+        db_session,
+        response,
+        _input_turn(
+            response,
+            [
+                _accepted("input-human", InputSource.HUMAN, "Focus on latency"),
+                _accepted("input-unknown", InputSource.UNKNOWN, "Legacy question"),
+                _accepted("input-result", InputSource.AGENT_RESULT, "Vendor A", "7"),
+            ],
+        ),
+    )
+
+    packets = user_message_packets(
+        _restored_inputs(db_session, response), ResponseLayout(), None
+    )
+
+    objects = [packet.obj for packet in packets]
+    assert len(objects) == 2
+    assert all(isinstance(obj, UserMessagePacket) for obj in objects)
+    assert [
+        (obj.id, obj.message) for obj in objects if isinstance(obj, UserMessagePacket)
+    ] == [("input-human", "Focus on latency"), ("input-unknown", "Legacy question")]

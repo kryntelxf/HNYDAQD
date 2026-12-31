@@ -110,10 +110,11 @@ def test_history_readable_denies_unstamped_or_held_message_in_protected_session(
     assert not history_readable("NOT_A_CLASS", "RELEASED", session_protected=True)
 
 
-def test_history_readable_does_not_restrict_legacy_session() -> None:
+def test_history_denies_legacy_null_session_for_provider_context() -> None:
     from hnydaqd.policy.release_state import history_readable
 
-    assert history_readable(None, None, session_protected=False)
+    # NULL never enters provider context without a provable authorization (SD-019).
+    assert not history_readable(None, None, session_protected=False)
 
 
 def test_external_destination_denies_protected_content_even_when_released() -> None:
@@ -125,7 +126,7 @@ def test_external_destination_denies_protected_content_even_when_released() -> N
     assert not external_destination_readable(None, None, session_protected=True)
 
 
-def test_external_destination_keeps_unprotected_content_unchanged() -> None:
+def test_external_destination_denies_legacy_null_content() -> None:
     from hnydaqd.policy.release_state import external_destination_readable
 
-    assert external_destination_readable(None, None, session_protected=False)
+    assert not external_destination_readable(None, None, session_protected=False)
