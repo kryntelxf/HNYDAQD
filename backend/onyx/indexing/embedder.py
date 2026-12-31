@@ -170,6 +170,7 @@ class DefaultIndexingEmbedder(IndexingEmbedder):
                 else None
             ),
             endpoint=self.api_url,
+            local_endpoint=self.embedding_model.local_endpoint,
         )
 
         # All chunks at this point must have some non-empty content.

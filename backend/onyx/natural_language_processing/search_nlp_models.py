@@ -1165,6 +1165,13 @@ async def litellm_rerank(
         ]
 
 
+# Constant texts the static warm-up path may send. Startup and warm-up use these only.
+STARTUP_EMBED_TEXT = "Onyx startup check"
+STATIC_WARM_UP_TEXTS: frozenset[str] = frozenset(
+    {" ".join(WARM_UP_STRINGS), STARTUP_EMBED_TEXT}
+)
+
+
 class EmbeddingModel:
     def __init__(
         self,
@@ -1186,6 +1193,8 @@ class EmbeddingModel:
     ) -> None:
         self.api_key = api_key
         self.provider_type = provider_type
+        # Declared form of the local endpoint: "host:port", no scheme.
+        self.local_endpoint = f"{server_host}:{server_port}"
         self.query_prefix = query_prefix
         self.passage_prefix = passage_prefix
         self.normalize = normalize
@@ -1574,9 +1583,14 @@ class EmbeddingModel:
         if not texts or not all(texts):
             raise ValueError(f"Empty or missing text for embedding: {texts}")
 
-        # Query text to a third-party provider is refused before any batch is sent.
-        if text_type == EmbedTextType.QUERY and self.provider_type is not None:
-            assert_query_transmission_allowed(self.provider_type.value)
+        # Query text is refused before any batch unless the destination is PRIVATE.
+        if text_type == EmbedTextType.QUERY:
+            assert_query_transmission_allowed(
+                self.provider_type.value if self.provider_type is not None else None,
+                local_endpoint=(
+                    self.local_endpoint if self.provider_type is None else None
+                ),
+            )
 
         if large_chunks_present:
             max_seq_length *= LARGE_CHUNK_RATIO
@@ -1611,6 +1625,27 @@ class EmbeddingModel:
             max_seq_length=max_seq_length,
             tenant_id=tenant_id,
             request_id=request_id,
+        )
+
+    def encode_static_warmup(
+        self, texts: list[str], text_type: EmbedTextType
+    ) -> list[Embedding]:
+        """Embed constant warm-up text on the local model server only.
+
+        This is the only path for static text. It skips the query gate, so every
+        text must equal a constant in STATIC_WARM_UP_TEXTS. User content cannot match.
+        """
+        if self.provider_type is not None:
+            raise ValueError("Static warm-up runs only on the local model server.")
+        if not texts or any(text not in STATIC_WARM_UP_TEXTS for text in texts):
+            raise ValueError("Only constant warm-up text may use the static path.")
+        return self._batch_encode_texts(
+            texts=texts,
+            text_type=text_type,
+            batch_size=BATCH_SIZE_ENCODE_CHUNKS,
+            max_seq_length=DOC_EMBEDDING_CONTEXT_SIZE,
+            tenant_id=None,
+            request_id=None,
         )
 
     @classmethod
@@ -1801,9 +1836,19 @@ def warm_up_bi_encoder(
         provider_type=embedding_model.provider_type,
     ).encode(warm_up_str)
 
+    if embedding_model.provider_type is not None:
+        # Static warm-up stays local. No text leaves for a provider.
+        logger.notice(
+            "Skipping warm-up for provider model %s: it runs locally only.",
+            embedding_model.model_name,
+        )
+        return
+
     def _warm_up() -> None:
         try:
-            embedding_model.encode(texts=[warm_up_str], text_type=EmbedTextType.QUERY)
+            embedding_model.encode_static_warmup(
+                texts=[warm_up_str], text_type=EmbedTextType.QUERY
+            )
             logger.debug(
                 "Warm-up complete for encoder model: %s", embedding_model.model_name
             )
@@ -1821,7 +1866,7 @@ def warm_up_bi_encoder(
             embedding_model.model_name,
         )
     else:
-        retry_encode = warm_up_retry(embedding_model.encode)
+        retry_encode = warm_up_retry(embedding_model.encode_static_warmup)
         retry_encode(texts=[warm_up_str], text_type=EmbedTextType.QUERY)
 
 

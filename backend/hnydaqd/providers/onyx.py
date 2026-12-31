@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 
 from hnydaqd.config import ClassificationLevel
+from hnydaqd.policy.local_embedding import local_model_is_private
 from hnydaqd.providers.router import (
     ProviderType,
     assert_provider_allowed,
@@ -85,6 +86,8 @@ def assert_onyx_llm_provider_allowed(
 
 def classify_onyx_embedding_provider(
     provider: str | None,
+    *,
+    local_endpoint: str | None = None,
 ) -> ProviderType:
     """Map an Onyx embedding provider to an HNYDAQD trust class.
 
@@ -94,17 +97,9 @@ def classify_onyx_embedding_provider(
     """
 
     if provider is None:
-        is_private = (
-            os.environ.get(
-                "HNYDAQD_EMBEDDING_MODEL_SERVER_PRIVATE",
-                "",
-            ).strip().lower()
-            == "true"
-        )
-
-        if is_private:
+        # Undeclared local model: fail closed to EXTERNAL.
+        if local_model_is_private(os.environ, local_endpoint or ""):
             return ProviderType.PRIVATE
-
         return ProviderType.EXTERNAL
 
     normalized = provider.strip().lower()
@@ -129,10 +124,14 @@ def classify_onyx_embedding_provider(
 def assert_onyx_embedding_provider_allowed(
     provider: str | None,
     data_level: ClassificationLevel,
+    *,
+    local_endpoint: str | None = None,
 ) -> ProviderType:
     """Enforce classification policy before embedding document content."""
 
-    provider_type = classify_onyx_embedding_provider(provider)
+    provider_type = classify_onyx_embedding_provider(
+        provider, local_endpoint=local_endpoint
+    )
 
     assert_provider_allowed(
         provider_type,

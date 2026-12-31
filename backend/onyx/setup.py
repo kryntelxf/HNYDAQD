@@ -56,6 +56,7 @@ from onyx.key_value_store.interface import KvKeyNotFoundError
 from onyx.llm.constants import LlmProviderNames
 from onyx.llm.well_known_providers.llm_provider_options import get_openai_model_names
 from onyx.natural_language_processing.search_nlp_models import EmbeddingModel
+from onyx.natural_language_processing.search_nlp_models import STARTUP_EMBED_TEXT
 from onyx.server.manage.llm.models import (
     LLMProviderUpsertRequest,
     ModelConfigurationUpsertRequest,
@@ -78,7 +79,6 @@ from shared_configs.enums import EmbedTextType
 
 logger = setup_logger()
 
-_STARTUP_EMBED_TEXT = "Onyx startup check"
 _STARTUP_RETRY_SECONDS = 10
 
 
@@ -191,8 +191,8 @@ def wait_for_local_embedding_model(search_settings: SearchSettings) -> None:
             # A daemon thread: a request that still waits at the deadline does
             # not keep the failed process from exiting.
             start_thread_future(
-                lambda: embedding_model.encode(
-                    texts=[_STARTUP_EMBED_TEXT], text_type=EmbedTextType.QUERY
+                lambda: embedding_model.encode_static_warmup(
+                    texts=[STARTUP_EMBED_TEXT], text_type=EmbedTextType.QUERY
                 ),
                 name="embedding-model-startup-check",
             ).result(timeout=remaining)

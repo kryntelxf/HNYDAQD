@@ -4,6 +4,11 @@ Only an explicit, active HNYDAQD assignment authorizes a request. Admin status,
 superuser status, FULL_ADMIN_PANEL_ACCESS and group grants do not count. The
 check runs in the current tenant schema. If the success audit write fails, the
 request is refused before the handler runs.
+
+This dependency is a route guard only. It runs in its own transaction, so a
+revocation that commits later is not seen. A sensitive mutation must not rely on
+it. The mutation services (onyx/db/hnydaqd_connector_trust.py) take the manage
+guard lock and check the actor in the same transaction as the write.
 """
 
 from collections.abc import Callable, Coroutine

@@ -143,13 +143,17 @@ def assert_indexing_embedding_allowed(
     *,
     provider: str | None,
     endpoint: str | None,
+    local_endpoint: str | None = None,
 ) -> ClassificationLevel:
     """Gate one embedding batch before any text is sent to the embedding model."""
     name = (provider or "").strip().lower() or _MODEL_SERVER_PROVIDER
+    destination = endpoint or (local_endpoint if provider is None else None) or ""
     return _enforce(
         documents,
-        provider_type=classify_onyx_embedding_provider(provider),
+        provider_type=classify_onyx_embedding_provider(
+            provider, local_endpoint=local_endpoint
+        ),
         provider_name=name,
-        endpoint=endpoint or "",
+        endpoint=destination,
         purpose=DestinationPurpose.EMBEDDING,
     )

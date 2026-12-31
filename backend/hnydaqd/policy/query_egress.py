@@ -15,11 +15,15 @@ from hnydaqd.providers.router import assert_provider_allowed
 QUERY_TEXT_LEVEL = ClassificationLevel.RAW_SECRET
 
 
-def assert_query_transmission_allowed(provider: str) -> None:
-    """Raise ProviderRoutingError unless the provider may receive query text.
+def assert_query_transmission_allowed(
+    provider: str | None, *, local_endpoint: str | None
+) -> None:
+    """Raise ProviderRoutingError unless the destination may receive query text.
 
-    Call this before any request that sends query text to ``provider``.
+    ``provider`` is None for the local model server. That server is PRIVATE only
+    when its declared endpoint matches ``local_endpoint`` (see local_embedding).
     """
-    assert_provider_allowed(
-        classify_onyx_embedding_provider(provider), QUERY_TEXT_LEVEL
+    provider_type = classify_onyx_embedding_provider(
+        provider, local_endpoint=local_endpoint
     )
+    assert_provider_allowed(provider_type, QUERY_TEXT_LEVEL)

@@ -63,14 +63,15 @@ def test_unknown_embedding_model_server_is_not_private(
 def test_declared_private_embedding_model_server_allows_raw_secret(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("HNYDAQD_EMBEDDING_MODEL_SERVER_PRIVATE", "true")
     monkeypatch.setenv(
-        "HNYDAQD_EMBEDDING_MODEL_SERVER_PRIVATE",
-        "true",
+        "HNYDAQD_EMBEDDING_MODEL_SERVER_ENDPOINT", "indexing-model-server:9000"
     )
 
     provider = assert_onyx_embedding_provider_allowed(
         None,
         ClassificationLevel.RAW_SECRET,
+        local_endpoint="indexing-model-server:9000",
     )
 
     assert provider.value == "PRIVATE"

@@ -461,6 +461,7 @@ class _RecordingEmbeddingModel:
 
     def __init__(self) -> None:
         self.calls = 0
+        self.local_endpoint = "recorder:0"
 
     def encode(self, **kwargs: object) -> list[list[float]]:
         del kwargs

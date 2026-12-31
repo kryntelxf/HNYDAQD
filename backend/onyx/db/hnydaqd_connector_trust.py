@@ -226,6 +226,20 @@ def require_restricted_permission(
     return actor.id
 
 
+def _require_locked(
+    db_session: Session, actor: User | None, permission: Permission
+) -> UUID:
+    """Lock the permission guard, then check the actor, in one transaction.
+
+    Mutations call this first. A revocation of the same permission takes the same
+    guard lock. The two operations therefore run in one order: the mutation commits
+    before the revocation, or the revocation commits first and the check fails.
+    Locks are taken in a fixed order: manage guard first, then any target guard.
+    """
+    _lock_holders(db_session, permission)
+    return require_restricted_permission(db_session, actor, permission)
+
+
 def assign_restricted_permission__no_commit(
     db_session: Session,
     *,
@@ -239,7 +253,7 @@ def assign_restricted_permission__no_commit(
     Self-assignment is refused and audited. Emergency recovery is a separate
     procedure (emergency_restore_holder__no_commit).
     """
-    actor_id = require_restricted_permission(
+    actor_id = _require_locked(
         db_session, actor, Permission.HNYDAQD_CONNECTOR_TRUST_MANAGE
     )
     stated_reason = _validated_reason(reason)
@@ -415,7 +429,7 @@ def revoke_restricted_permission__no_commit(
     The holder set is locked and read with FOR UPDATE. The database trigger repeats
     the check, so a direct UPDATE that bypasses this function still fails.
     """
-    actor_id = require_restricted_permission(
+    actor_id = _require_locked(
         db_session, actor, Permission.HNYDAQD_CONNECTOR_TRUST_MANAGE
     )
     stated_reason = _validated_reason(reason)
@@ -532,7 +546,7 @@ def set_connector_trust__no_commit(
     reason: str,
 ) -> HnydaqdConnectorTrust:
     """Set connector trust. Missing ceiling or a level above it is refused and audited."""
-    actor_id = require_restricted_permission(
+    actor_id = _require_locked(
         db_session, actor, Permission.HNYDAQD_CONNECTOR_TRUST_MANAGE
     )
     level = _validated_level(max_level)
@@ -668,7 +682,7 @@ def revoke_connector_trust__no_commit(
     cc_pair_id: int,
     reason: str,
 ) -> int | None:
-    actor_id = require_restricted_permission(
+    actor_id = _require_locked(
         db_session, actor, Permission.HNYDAQD_CONNECTOR_TRUST_MANAGE
     )
     return _revoke_active_connector_trust__no_commit(
@@ -721,7 +735,7 @@ def set_destination_authorization__no_commit(
     max_level: str,
     reason: str,
 ) -> HnydaqdDestinationAuthorization:
-    actor_id = require_restricted_permission(
+    actor_id = _require_locked(
         db_session, actor, Permission.HNYDAQD_DESTINATION_AUTH_MANAGE
     )
     tenant_id = get_current_tenant_id()
@@ -781,7 +795,7 @@ def revoke_destination_authorization__no_commit(
     purpose: DestinationPurpose,
     reason: str,
 ) -> int | None:
-    actor_id = require_restricted_permission(
+    actor_id = _require_locked(
         db_session, actor, Permission.HNYDAQD_DESTINATION_AUTH_MANAGE
     )
     return _revoke_active_destination__no_commit(
