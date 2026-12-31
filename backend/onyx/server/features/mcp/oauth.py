@@ -52,7 +52,10 @@ from onyx.server.features.mcp.credentials import (
     mcp_oauth_setup_mode,
     mcp_token_expired,
 )
-from onyx.server.features.mcp.hnydaqd_outbound import require_oauth_destination
+from onyx.server.features.mcp.hnydaqd_outbound import (
+    require_mcp_credentials,
+    require_oauth_destination,
+)
 from onyx.server.features.mcp.models import (
     MCPConnectionData,
     MCPOAuthFlowState,
@@ -723,13 +726,20 @@ class OnyxOAuthClientProvider(OAuthClientProvider):
         self.redeemed_refresh_token: str | None = None
 
     def _authorize_outbound(self, request: httpx.Request) -> None:
-        """Require an OAUTH grant for every request except the MCP resource itself.
+        """Authorize the exact URL of every request before it leaves the process.
 
-        The resource request is authorized by the MCP destination check that runs
-        before the tool is built. Token, refresh, registration, and metadata
-        requests carry or lead to credentials, so each needs its own grant.
+        The MCP resource is a separate destination. A request there that carries
+        an Authorization header sends a bearer token, so it needs a CREDENTIAL
+        grant. An unauthenticated request there needs no extra grant here; the tool
+        gate already covers it. Every other URL (token, refresh, registration,
+        metadata, and any host found through metadata) needs its own OAUTH grant.
         """
         if str(request.url).rstrip("/") == self.context.server_url.rstrip("/"):
+            if "authorization" in request.headers:
+                require_mcp_credentials(
+                    server_url=self.context.server_url,
+                    tool_label="mcp_oauth_resource",
+                )
             return
         require_oauth_destination(str(request.url))
 

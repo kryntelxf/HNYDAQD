@@ -114,7 +114,11 @@ from onyx.server.features.mcp.credentials import (
     resolve_mcp_credentials,
     user_connection_status,
 )
-from onyx.server.features.mcp.hnydaqd_outbound import require_mcp_outbound
+from onyx.server.features.mcp.hnydaqd_outbound import (
+    carries_credentials,
+    require_mcp_credentials,
+    require_mcp_outbound,
+)
 from onyx.server.features.mcp.models import (
     AUTO_SUBSTITUTED_PLACEHOLDER_KEYS,
     MCPApiKeyResponse,
@@ -762,6 +766,10 @@ async def _connect_oauth(
             OnyxErrorCode.INVALID_INPUT,
             "OAuth MCP servers must use per-user authentication.",
         )
+    # OAuth connect sends a bearer token to the server, so it needs a CREDENTIAL grant.
+    require_mcp_credentials(
+        server_url=mcp_server.server_url, tool_label=mcp_server.name
+    )
 
     # Resolve the effective OAuth credentials, falling back to the stored
     # values for any field the frontend marked as unchanged. This protects
@@ -1104,6 +1112,10 @@ def save_user_credentials(
     # HNYDAQD: validation below sends the credentials. Check the grant first.
     require_mcp_outbound(
         db_session, server_url=mcp_server.server_url, tool_label=mcp_server.name
+    )
+    # The credentials the user submitted are sent to the server for validation.
+    require_mcp_credentials(
+        server_url=mcp_server.server_url, tool_label=mcp_server.name
     )
 
     server_id = mcp_server.id
@@ -1824,6 +1836,10 @@ def _discover_mcp_server_tools(
     require_mcp_outbound(
         db, server_url=mcp_server.server_url, tool_label=mcp_server.name
     )
+    if carries_credentials(mcp_server.auth_type):
+        require_mcp_credentials(
+            server_url=mcp_server.server_url, tool_label=mcp_server.name
+        )
     credentials = resolve_mcp_credentials(mcp_server, user, db)
     if not credentials.can_authenticate():
         raise OnyxError(
@@ -3004,6 +3020,8 @@ def _assert_mcp_setup_current(
 def _validate_mcp_setup(request: MCPSetupRequest, user: User, db: Session) -> None:
     # HNYDAQD: setup, OAuth start, and OAuth completion all reach the server next.
     require_mcp_outbound(db, server_url=request.server_url, tool_label="mcp_setup")
+    if carries_credentials(request.auth_type):
+        require_mcp_credentials(server_url=request.server_url, tool_label="mcp_setup")
     if has_permission(user, Permission.MANAGE_ACTIONS) is PermissionAuthority.NONE:
         raise OnyxError(
             OnyxErrorCode.INSUFFICIENT_PERMISSIONS, "MCP setup permission required"

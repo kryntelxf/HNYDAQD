@@ -126,7 +126,9 @@ def test_allow_private_network_still_blocks_metadata_and_named_hosts(
 def test_factory_uses_guard_transport() -> None:
     client = mcp_ssrf.mcp_ssrf_httpx_client_factory(headers={"X-Test": "1"})
     try:
-        assert client.follow_redirects is True
+        # HNYDAQD: redirects are not followed. A redirect target would skip the
+        # destination grant check, so the client returns the 3xx response instead.
+        assert client.follow_redirects is False
         assert isinstance(client._transport, mcp_ssrf._SSRFGuardAsyncTransport)
     finally:
         asyncio.run(client.aclose())

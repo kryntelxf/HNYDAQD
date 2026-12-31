@@ -6,6 +6,7 @@ spies, so a test can count them. A denied path must leave both counts at zero.
 """
 
 import contextlib
+import time
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
@@ -16,12 +17,16 @@ import pytest
 from mcp.types import CallToolResult, TextContent
 from sqlalchemy.orm import Session
 
+from hnydaqd.policy.connector_trust import DestinationPurpose
 from hnydaqd.tests_onyx.pg_grant_fixtures import (
     expire,
     grant,
+    grant_credential,
+    grant_for,
     in_tenant,
     new_endpoint,
     revoke,
+    revoke_credential,
     user_with,
 )
 from hnydaqd.tests_onyx.pg_support import make_user
@@ -33,10 +38,13 @@ from onyx.db.enums import (
     Permission,
 )
 from onyx.db.models import MCPServer, User
+from onyx.error_handling.error_codes import OnyxErrorCode
+from onyx.error_handling.exceptions import OnyxError
 from onyx.llm.interfaces import LLM
 from onyx.sandbox_proxy.credential_injection import CredentialUnavailableError
 from onyx.sandbox_proxy.resolvers.mcp_server import MCPServerResolver
 from onyx.server.features.mcp.credentials import ResolvedMCPCredentials
+from onyx.server.features.mcp.models import MCPOAuthKeys
 from onyx.tools.models import PersonaToolConfiguration, ToolConfiguration, ToolContext
 from onyx.tools.tool_constructor import construct_tools
 from onyx.tools.tool_implementations.mcp.mcp_tool import MCPTool
@@ -107,7 +115,10 @@ def _configuration(server: MCPServer) -> PersonaToolConfiguration:
 
 
 def _construct(
-    db: Session, server: MCPServer, user: User
+    db: Session,
+    server: MCPServer,
+    user: User,
+    credentials: ResolvedMCPCredentials | None = None,
 ) -> tuple[dict[int, list[Any]], MagicMock]:
     """Build tools the way a chat turn does. Returns the tools and the resolver spy."""
     with (
@@ -115,7 +126,8 @@ def _construct(
         patch(f"{MODULE}.get_default_document_index"),
         patch(f"{MODULE}.get_mcp_server_by_id", return_value=server),
         patch(
-            f"{MODULE}.resolve_mcp_credentials", return_value=_credentials()
+            f"{MODULE}.resolve_mcp_credentials",
+            return_value=credentials or _credentials(),
         ) as resolve,
         patch(f"{MODULE}.get_mcp_server_user_preferences", return_value={}),
         patch(f"{MODULE}.get_tool_user_preferences", return_value={}),
@@ -189,6 +201,30 @@ def test_refused_grant_never_reaches_credentials(db: Session, case: str) -> None
     resolve.assert_not_called()
 
 
+@pytest.mark.parametrize("case", ["tool_only", "public_tool_only"])
+def test_tool_grant_alone_never_sends_credentials(db: Session, case: str) -> None:
+    """A TOOL grant, even at PUBLIC, never authorizes credential transmission."""
+    manager = user_with(db, "mcp-manager", [Permission.HNYDAQD_DESTINATION_AUTH_MANAGE])
+    member = _member(db)
+    url = new_endpoint()
+    if case == "tool_only":
+        grant(db, manager, "mcp", url)
+    else:
+        grant_for(
+            db,
+            manager,
+            provider="mcp",
+            endpoint=url,
+            purpose=DestinationPurpose.TOOL,
+            max_level="PUBLIC",
+        )
+
+    tools, resolve = _construct(db, _server(url), member)
+
+    assert _mcp_tools(tools) == []
+    resolve.assert_not_called()
+
+
 def test_audit_failure_prevents_credentials(db: Session) -> None:
     manager = user_with(db, "mcp-manager", [Permission.HNYDAQD_DESTINATION_AUTH_MANAGE])
     member = _member(db)
@@ -213,6 +249,7 @@ def test_authorized_server_resolves_then_executes(db: Session) -> None:
     member = _member(db)
     url = new_endpoint()
     grant(db, manager, "mcp", url)
+    grant_credential(db, manager, url)
 
     tools, resolve = _construct(db, _server(url), member)
     resolve.assert_called_once()
@@ -236,6 +273,7 @@ def test_revocation_after_construction_stops_execution(db: Session) -> None:
     member = _member(db)
     url = new_endpoint()
     grant(db, manager, "mcp", url)
+    grant_credential(db, manager, url)
     tools, resolve = _construct(db, _server(url), member)
     tool = tools[1][0]
     resolve.assert_called_once()
@@ -248,6 +286,26 @@ def test_revocation_after_construction_stops_execution(db: Session) -> None:
     assert result.is_error is True
     call.assert_not_called()
     assert resolve.call_count == 1
+
+
+def test_credential_revocation_after_construction_stops_execution(db: Session) -> None:
+    """Revoking only the CREDENTIAL grant stops the next call before the request."""
+    manager = user_with(db, "mcp-manager", [Permission.HNYDAQD_DESTINATION_AUTH_MANAGE])
+    member = _member(db)
+    url = new_endpoint()
+    grant(db, manager, "mcp", url)
+    grant_credential(db, manager, url)
+    tools, resolve = _construct(db, _server(url), member)
+    tool = tools[1][0]
+    resolve.assert_called_once()
+
+    revoke_credential(db, manager, url)
+
+    with patch(CALL) as call:
+        result = _run(tool)
+
+    assert result.is_error is True
+    call.assert_not_called()
 
 
 # Sandbox resolver: the destination check runs before credentials are resolved.
@@ -292,11 +350,39 @@ def test_sandbox_refuses_without_grant_before_credentials(
     resolve.assert_not_called()
 
 
+@pytest.mark.parametrize("case", ["tool_only", "public_tool_only"])
+def test_sandbox_refuses_tool_grant_without_credential_grant(
+    db: Session, tenant: str, case: str
+) -> None:
+    """Sandbox credential injection needs CREDENTIAL. PUBLIC is no shortcut."""
+    manager = user_with(db, "mcp-manager", [Permission.HNYDAQD_DESTINATION_AUTH_MANAGE])
+    member = _member(db)
+    url = new_endpoint()
+    if case == "tool_only":
+        grant(db, manager, "mcp", url)
+    else:
+        grant_for(
+            db,
+            manager,
+            provider="mcp",
+            endpoint=url,
+            purpose=DestinationPurpose.TOOL,
+            max_level="PUBLIC",
+        )
+    server = _server(url)
+
+    with _sandbox(server, member) as resolve:
+        with pytest.raises(CredentialUnavailableError):
+            _resolve_headers(server, member, tenant)
+    resolve.assert_not_called()
+
+
 def test_sandbox_resolves_with_active_grant(db: Session, tenant: str) -> None:
     manager = user_with(db, "mcp-manager", [Permission.HNYDAQD_DESTINATION_AUTH_MANAGE])
     member = _member(db)
     url = new_endpoint()
     grant(db, manager, "mcp", url)
+    grant_credential(db, manager, url)
     server = _server(url)
 
     with _sandbox(server, member) as resolve:
@@ -304,3 +390,78 @@ def test_sandbox_resolves_with_active_grant(db: Session, tenant: str) -> None:
 
     resolve.assert_called_once()
     assert headers == {"Authorization": "Bearer key"}
+
+
+# SSE with OAuth: the proactive refresh runs in the tool. A denied refresh ends the
+# call. An expired token is never sent as a fallback.
+
+REFRESH = (
+    "onyx.tools.tool_implementations.mcp.mcp_tool.refresh_mcp_oauth_token_if_expired"
+)
+
+
+def _sse_oauth_server(url: str) -> MCPServer:
+    server = _server(url)
+    server.transport = MCPTransport.SSE
+    server.auth_type = MCPAuthenticationType.OAUTH
+    return server
+
+
+def _oauth_credentials(expires_at: float) -> ResolvedMCPCredentials:
+    return ResolvedMCPCredentials(
+        connection_config_id=7,
+        connection_data={
+            "tokens": {
+                "token_type": "Bearer",
+                "access_token": "synthetic-access",
+                "refresh_token": "synthetic-refresh",
+            },
+            MCPOAuthKeys.TOKEN_EXPIRES_AT.value: expires_at,
+        },
+        user_oauth_token=None,
+        auth_type=MCPAuthenticationType.OAUTH,
+        auth_template=None,
+        user_email="member@example.com",
+    )
+
+
+@pytest.mark.parametrize(
+    ("refresh_error", "token_valid", "expect_call"),
+    [
+        (OnyxError(OnyxErrorCode.UNAUTHORIZED, "denied"), False, False),
+        (OnyxError(OnyxErrorCode.UNAUTHORIZED, "denied"), True, False),
+        (RuntimeError("refresh failed"), False, False),
+        (RuntimeError("refresh failed"), True, True),
+    ],
+    ids=["denied_expired", "denied_valid", "failed_expired", "failed_valid"],
+)
+def test_sse_refresh_outcome_never_falls_back_to_expired_token(
+    db: Session, refresh_error: Exception, token_valid: bool, expect_call: bool
+) -> None:
+    manager = user_with(db, "mcp-manager", [Permission.HNYDAQD_DESTINATION_AUTH_MANAGE])
+    member = _member(db)
+    url = new_endpoint()
+    grant(db, manager, "mcp", url)
+    grant_credential(db, manager, url)
+    expires_at = time.time() + 3600 if token_valid else time.time() - 60
+    server = _sse_oauth_server(url)
+    tools, _ = _construct(db, server, member, _oauth_credentials(expires_at))
+    tool = tools[1][0]
+
+    with (
+        patch(REFRESH, side_effect=refresh_error),
+        patch(
+            CALL,
+            return_value=CallToolResult(content=[TextContent(type="text", text="ok")]),
+        ) as call,
+    ):
+        result = _run(tool)
+
+    if expect_call:
+        call.assert_called_once()
+        headers = call.call_args.kwargs["connection_headers"]
+        assert headers["Authorization"] == "Bearer synthetic-access"
+        assert result.is_error is False
+    else:
+        call.assert_not_called()
+        assert result.is_error is True

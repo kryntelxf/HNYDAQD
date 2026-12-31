@@ -36,6 +36,7 @@ from onyx.server.features.mcp.credentials import (
     MCPCredentialsError,
     resolve_mcp_credentials,
 )
+from onyx.server.features.mcp.hnydaqd_outbound import carries_credentials
 from onyx.server.features.tool.tool_visibility import is_tool_available_for_persona
 from onyx.tools.built_in_tools import get_built_in_tool_by_id
 from onyx.tools.interface import Tool
@@ -290,8 +291,10 @@ def _construct_tools_impl(
     from hnydaqd.policy.egress import external_in_code_tool_names
 
     from onyx.tools.hnydaqd_egress_guard import (
+        ToolEgressDenied,
         build_tool_egress_guard,
         hnydaqd_external_tool_blocked,
+        recheck_credential_egress,
     )
     from onyx.tools.hnydaqd_tool_gate import (
         image_generation_destinations,
@@ -645,6 +648,17 @@ def _construct_tools_impl(
                 tool_label=db_tool_model.name,
                 destinations=hny_mcp_destinations,
             )
+
+            # HNYDAQD: credentials are resolved only with a CREDENTIAL grant. Denial
+            # skips the tool. It does not stop the turn.
+            if carries_credentials(mcp_server.auth_type):
+                try:
+                    recheck_credential_egress(
+                        server_url=mcp_server.server_url,
+                        tool_label=db_tool_model.name,
+                    )
+                except ToolEgressDenied:
+                    continue
 
             try:
                 mcp_credentials = resolve_mcp_credentials(mcp_server, user, db_session)

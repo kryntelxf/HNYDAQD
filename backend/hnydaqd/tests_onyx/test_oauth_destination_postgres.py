@@ -26,7 +26,10 @@ from hnydaqd.tests_onyx.pg_grant_fixtures import (
     user_with,
 )
 from onyx.db.enums import Permission
-from onyx.db.hnydaqd_connector_trust import revoke_destination_authorization__no_commit
+from onyx.db.hnydaqd_connector_trust import (
+    check_oauth_destination,
+    revoke_destination_authorization__no_commit,
+)
 from onyx.db.models import HnydaqdTrustAudit
 from onyx.error_handling.error_codes import OnyxErrorCode
 from onyx.error_handling.exceptions import OnyxError
@@ -284,3 +287,62 @@ def test_sdk_discovery_request_is_yielded_with_matching_oauth_grant(
         return url
 
     assert asyncio.run(run()) == prm_url
+
+
+def test_bearer_request_to_mcp_resource_needs_credential_grant(db: Session) -> None:
+    """The MCP resource is its own destination. A bearer token needs CREDENTIAL."""
+    base = new_endpoint()
+    mcp_url = f"{base}/mcp"
+    manager = _manager(db)
+    grant(db, manager, "mcp", mcp_url)  # TOOL only
+    request = httpx.Request(
+        "POST", mcp_url, headers={"Authorization": "Bearer synthetic-token"}
+    )
+
+    with pytest.raises(OnyxError) as raised:
+        _provider(mcp_url)._authorize_outbound(request)  # noqa: SLF001
+    assert raised.value.error_code == OnyxErrorCode.UNAUTHORIZED
+
+    grant_for(
+        db,
+        manager,
+        provider="mcp",
+        endpoint=mcp_url,
+        purpose=DestinationPurpose.CREDENTIAL,
+        max_level="RAW_SECRET",
+    )
+    _provider(mcp_url)._authorize_outbound(request)  # noqa: SLF001
+
+
+def test_oauth_identity_ignores_query_and_fragment(db: Session) -> None:
+    """A per-request state value in the query must not change the grant identity."""
+    authorize = f"{new_endpoint()}/authorize"
+    manager = _manager(db)
+    grant_for(
+        db,
+        manager,
+        provider="oauth",
+        endpoint=authorize,
+        purpose=DestinationPurpose.OAUTH,
+        max_level="RAW_SECRET",
+    )
+
+    assert check_oauth_destination(db, endpoint_url=f"{authorize}?state=one&x=2#frag")
+    assert check_oauth_destination(db, endpoint_url=f"{authorize}?state=two")
+
+
+def test_oauth_url_with_userinfo_is_refused(db: Session) -> None:
+    """Credentials in the URL cannot hide inside a destination identity."""
+    endpoint = f"{new_endpoint()}/token"
+    manager = _manager(db)
+    grant_for(
+        db,
+        manager,
+        provider="oauth",
+        endpoint=endpoint,
+        purpose=DestinationPurpose.OAUTH,
+        max_level="RAW_SECRET",
+    )
+    with_userinfo = endpoint.replace("https://", "https://user:pw@", 1)
+
+    assert not check_oauth_destination(db, endpoint_url=with_userinfo)

@@ -9,6 +9,7 @@ None, and callers treat None as a denial.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from urllib.parse import urlsplit, urlunsplit
 
 from hnydaqd.config import ClassificationLevel
 
@@ -29,6 +30,9 @@ BUILTIN_ENDPOINT_PREFIX = "builtin:"
 # there, so the grant must cover RAW_SECRET. The grant itself is the clearance.
 OAUTH_PROVIDER = "oauth"
 OAUTH_CREDENTIAL_LEVEL = ClassificationLevel.RAW_SECRET
+# API keys and bearer tokens sent to an MCP server. Same level as OAuth credentials.
+# The MCP server destination needs a CREDENTIAL grant at this level.
+CREDENTIAL_LEVEL = ClassificationLevel.RAW_SECRET
 
 
 @dataclass(frozen=True)
@@ -54,3 +58,27 @@ def make_tool_destination(
     if any(ord(char) <= 32 or ord(char) == 127 for char in endpoint):
         return None
     return ToolDestination(provider=provider, endpoint=endpoint)
+
+
+def oauth_endpoint_identity(url: str) -> str | None:
+    """Return the destination identity of an OAuth endpoint, or None when unusable.
+
+    The identity is scheme, host, port, and path. Query and fragment are dropped,
+    because they carry per-request values such as state and PKCE challenges. A URL
+    with userinfo is refused, so credentials cannot hide inside the identity.
+    """
+    try:
+        parts = urlsplit(url)
+        port = parts.port  # raises ValueError for an invalid port
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return None
+    if parts.username is not None or parts.password is not None:
+        return None
+    default_port = {"http": 80, "https": 443}[parts.scheme]
+    host = parts.hostname
+    if ":" in host:  # IPv6 literal
+        host = f"[{host}]"
+    netloc = host if port in (None, default_port) else f"{host}:{port}"
+    return urlunsplit((parts.scheme, netloc, parts.path or "/", "", ""))

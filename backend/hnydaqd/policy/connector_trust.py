@@ -45,6 +45,9 @@ class DestinationPurpose(str, Enum):
     # Credentials go to these endpoints, so a grant must cover RAW_SECRET. A TOOL
     # grant never covers them.
     OAUTH = "oauth"
+    # Credentials sent to an MCP server (API keys, bearer tokens). Needs RAW_SECRET.
+    # TOOL and OAUTH grants never cover it.
+    CREDENTIAL = "credential"
 
 
 # Sensitive permissions. They are never copied from group grants into the user

@@ -13,6 +13,8 @@ from onyx.db.enums import (
 )
 from onyx.db.mcp import mark_connection_config_reauth_required
 from onyx.db.models import MCPConnectionConfig, MCPServer
+from onyx.error_handling.error_codes import OnyxErrorCode
+from onyx.error_handling.exceptions import OnyxError
 from onyx.llm.cancellation import AgentCancelled
 from onyx.llm.models import ToolDefinition, ToolResult
 from onyx.server.features.mcp.client import (
@@ -22,6 +24,7 @@ from onyx.server.features.mcp.client import (
 )
 from onyx.server.features.mcp.credentials import (
     ResolvedMCPCredentials,
+    mcp_token_expired,
     uses_user_managed_headers,
 )
 from onyx.server.features.mcp.models import (
@@ -39,6 +42,7 @@ from onyx.server.metrics.mcp_common import MCPToolCallStatus
 from onyx.tools.hnydaqd_egress_guard import (
     ToolEgressDenied,
     ToolEgressGuard,
+    recheck_credential_egress,
     recheck_tool_egress,
 )
 from onyx.tools.interface import Tool
@@ -265,7 +269,7 @@ class MCPTool(Tool):
             ):
                 if self.mcp_server.transport == MCPTransport.SSE:
                     # httpx.Auth refresh can't run over an open SSE stream;
-                    # refresh proactively here instead. Non-fatal on failure.
+                    # refresh proactively here instead.
                     try:
                         refreshed_header = refresh_mcp_oauth_token_if_expired(
                             self.mcp_server,
@@ -273,9 +277,31 @@ class MCPTool(Tool):
                         )
                         if refreshed_header:
                             headers["Authorization"] = refreshed_header
+                    except OnyxError as error:
+                        # HNYDAQD: a denied OAuth destination ends the call. The
+                        # existing token is never sent in its place.
+                        if error.error_code == OnyxErrorCode.UNAUTHORIZED:
+                            logger.warning(
+                                "MCP tool '%s': OAuth refresh denied by destination grant",
+                                self._name,
+                            )
+                            return self._error_result(EGRESS_DENIED_MESSAGE)
+                        raise
                     except Exception:
+                        # A token that is still valid may be used. An expired one
+                        # is never used as a fallback.
+                        if mcp_token_expired(credentials.connection_data):
+                            logger.exception(
+                                "MCP tool '%s': proactive SSE OAuth refresh failed for an expired token",
+                                self._name,
+                            )
+                            outcome = MCPToolCallStatus.AUTH_ERROR
+                            return self._error_result(
+                                f"The {self._name} tool from {self.mcp_server.name} "
+                                "needs to be reconnected before it can be used."
+                            )
                         logger.exception(
-                            "MCP tool '%s': proactive SSE OAuth token refresh failed; using existing token",
+                            "MCP tool '%s': proactive SSE OAuth refresh failed; existing token is still valid",
                             self._name,
                         )
                 else:
@@ -284,6 +310,17 @@ class MCPTool(Tool):
                         credentials.connection_config_id,
                         None,
                     )
+
+            if headers or auth is not None:
+                # HNYDAQD: credentials go to the server now. Recheck the grant here,
+                # because a grant can be revoked after the tool was built.
+                try:
+                    recheck_credential_egress(
+                        server_url=self.mcp_server.server_url,
+                        tool_label=self._name,
+                    )
+                except ToolEgressDenied:
+                    return self._error_result(EGRESS_DENIED_MESSAGE)
 
             tool_result = call_mcp_tool(
                 self.mcp_server.server_url,

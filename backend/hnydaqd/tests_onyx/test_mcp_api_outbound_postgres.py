@@ -16,9 +16,12 @@ from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from hnydaqd.policy.connector_trust import DestinationPurpose
 from hnydaqd.tests_onyx.pg_grant_fixtures import (
     expire,
     grant,
+    grant_credential,
+    grant_for,
     in_tenant,
     new_endpoint,
     plain_user,
@@ -187,6 +190,7 @@ def test_list_tools_authorized_resolves_then_discovers(
         db, "mcp-api-manager", [Permission.HNYDAQD_DESTINATION_AUTH_MANAGE]
     )
     grant(db, manager, "mcp", url)
+    grant_credential(db, manager, url)
     member = plain_user(db, "member", [Permission.BASIC_ACCESS])
     client = _client(db, member)
 
@@ -231,6 +235,42 @@ def test_save_credentials_denied_before_validation_or_persist(
     spies.resolve.assert_not_called()
 
 
+@pytest.mark.parametrize("case", ["tool_only", "public_tool_only"])
+def test_save_credentials_tool_grant_alone_is_denied(
+    db: Session, tenant: str, case: str
+) -> None:
+    """The TOOL grant covers data delivery only. The submitted secret needs CREDENTIAL."""
+    url = f"{new_endpoint()}/mcp"
+    manager = user_with(
+        db, "mcp-api-manager", [Permission.HNYDAQD_DESTINATION_AUTH_MANAGE]
+    )
+    if case == "tool_only":
+        grant(db, manager, "mcp", url)
+    else:
+        grant_for(
+            db,
+            manager,
+            provider="mcp",
+            endpoint=url,
+            purpose=DestinationPurpose.TOOL,
+            max_level="PUBLIC",
+        )
+    member = plain_user(db, "member", [Permission.BASIC_ACCESS])
+    client = _client(db, member)
+
+    with _outbound(url) as spies:
+        response = client.post(
+            "/mcp/user-credentials",
+            json=_save_body(),
+            headers={"X-Test-Tenant": tenant},
+        )
+
+    assert response.status_code == 403
+    spies.validate.assert_not_called()
+    spies.upsert.assert_not_called()
+    spies.resolve.assert_not_called()
+
+
 def test_save_credentials_authorized_validates_then_persists(
     db: Session, tenant: str
 ) -> None:
@@ -239,6 +279,7 @@ def test_save_credentials_authorized_validates_then_persists(
         db, "mcp-api-manager", [Permission.HNYDAQD_DESTINATION_AUTH_MANAGE]
     )
     grant(db, manager, "mcp", url)
+    grant_credential(db, manager, url)
     member = plain_user(db, "member", [Permission.BASIC_ACCESS])
     client = _client(db, member)
 

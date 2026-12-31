@@ -41,13 +41,16 @@ from hnydaqd.policy.connector_trust import (
     parse_level,
 )
 from hnydaqd.policy.tool_destination import (
+    CREDENTIAL_LEVEL,
     MAX_ENDPOINT_LENGTH,
     MAX_PROVIDER_LENGTH,
+    MCP_PROVIDER,
     OAUTH_CREDENTIAL_LEVEL,
     OAUTH_PROVIDER,
     TOOL_PROVIDER_CLEARANCE,
     ToolDestination,
     make_tool_destination,
+    oauth_endpoint_identity,
 )
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -761,6 +764,25 @@ def _revoke_active_connector_trust__no_commit(
     return active.id
 
 
+def _grant_target(
+    provider: str, endpoint: str, purpose: DestinationPurpose
+) -> tuple[str, str]:
+    """Return the provider and endpoint identity a grant must store.
+
+    OAuth grants store the endpoint without query or fragment, the same identity the
+    runtime check uses. Their provider is fixed. A credential grant names the MCP
+    provider. A request that does not match the identity is refused.
+    """
+    if purpose == DestinationPurpose.OAUTH:
+        identity = oauth_endpoint_identity(endpoint)
+        if identity is None or provider != OAUTH_PROVIDER:
+            raise OnyxError(OnyxErrorCode.BAD_REQUEST, "Invalid OAuth endpoint.")
+        return provider, identity
+    if purpose == DestinationPurpose.CREDENTIAL and provider != MCP_PROVIDER:
+        raise OnyxError(OnyxErrorCode.BAD_REQUEST, "Invalid credential provider.")
+    return provider, endpoint
+
+
 def set_destination_authorization__no_commit(
     db_session: Session,
     *,
@@ -782,6 +804,9 @@ def set_destination_authorization__no_commit(
         raise OnyxError(OnyxErrorCode.BAD_REQUEST, "Invalid provider.")
     if not clean_endpoint or len(clean_endpoint) > _MAX_ENDPOINT_LENGTH:
         raise OnyxError(OnyxErrorCode.BAD_REQUEST, "Invalid endpoint.")
+    clean_provider, clean_endpoint = _grant_target(
+        clean_provider, clean_endpoint, purpose
+    )
     level = _validated_level(max_level)
     stated_reason = _validated_reason(reason)
     _validate_expiry(db_session, expires_at)
@@ -858,12 +883,15 @@ def revoke_destination_authorization__no_commit(
     actor_id = _require_locked(
         db_session, actor, Permission.HNYDAQD_DESTINATION_AUTH_MANAGE
     )
+    clean_provider, clean_endpoint = _grant_target(
+        provider.strip(), endpoint.strip(), purpose
+    )
     return _revoke_active_destination__no_commit(
         db_session,
         actor_id=actor_id,
         tenant_id=get_current_tenant_id(),
-        provider=provider.strip(),
-        endpoint=endpoint.strip(),
+        provider=clean_provider,
+        endpoint=clean_endpoint,
         purpose=purpose,
         reason=_validated_reason(reason),
     )
@@ -1044,7 +1072,8 @@ def check_oauth_destination(db_session: Session, *, endpoint_url: str) -> bool:
     own transaction. An audit failure raises, and the caller denies the request.
     """
     tenant_id = get_current_tenant_id()
-    destination = make_tool_destination(OAUTH_PROVIDER, endpoint_url)
+    identity = oauth_endpoint_identity(endpoint_url)
+    destination = make_tool_destination(OAUTH_PROVIDER, identity) if identity else None
     level = OAUTH_CREDENTIAL_LEVEL.value
     if destination is None:
         _record_audit_event(
@@ -1087,6 +1116,68 @@ def check_oauth_destination(db_session: Session, *, endpoint_url: str) -> bool:
             ).hexdigest(),
             "level": level,
             "purpose": DestinationPurpose.OAUTH.value,
+        },
+    )
+    return allowed
+
+
+def check_credential_destination(
+    db_session: Session, *, server_url: str | None, tool_label: str
+) -> bool:
+    """Return True only with an active CREDENTIAL grant for this MCP server at RAW_SECRET.
+
+    Credentials are never covered by a TOOL or OAUTH grant. The grant's own max
+    level is the clearance. Each decision is audited in its own transaction. An
+    audit failure raises, and the caller denies the transmission.
+    """
+    tenant_id = get_current_tenant_id()
+    destination = make_tool_destination(MCP_PROVIDER, server_url)
+    level = CREDENTIAL_LEVEL.value
+    if destination is None:
+        _record_audit_event(
+            actor_id=None,
+            actor_kind="system",
+            operation="credential_destination.refused_no_identity",
+            target_table=_DESTINATION_TABLE,
+            target_id=tool_label[:64],
+            detail={
+                "tenant_id": tenant_id,
+                "tool": tool_label,
+                "level": level,
+                "purpose": DestinationPurpose.CREDENTIAL.value,
+            },
+        )
+        return False
+    allowed = is_destination_permitted(
+        db_session,
+        level=level,
+        request=DestinationRequest(
+            tenant_id=tenant_id,
+            provider=destination.provider,
+            endpoint=destination.endpoint,
+            purpose=DestinationPurpose.CREDENTIAL,
+        ),
+        provider_clearance=CREDENTIAL_LEVEL.value,
+    )
+    _record_audit_event(
+        actor_id=None,
+        actor_kind="system",
+        operation=(
+            "credential_destination.accepted"
+            if allowed
+            else "credential_destination.refused"
+        ),
+        target_table=_DESTINATION_TABLE,
+        target_id=destination.provider[:64],
+        detail={
+            "tenant_id": tenant_id,
+            "tool": tool_label,
+            "provider": destination.provider,
+            "endpoint_sha256": hashlib.sha256(
+                destination.endpoint.encode("utf-8")
+            ).hexdigest(),
+            "level": level,
+            "purpose": DestinationPurpose.CREDENTIAL.value,
         },
     )
     return allowed

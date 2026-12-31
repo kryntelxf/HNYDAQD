@@ -136,6 +136,30 @@ def grant(db: Session, manager: User, provider: str, endpoint: str) -> None:
     db.commit()
 
 
+def grant_credential(db: Session, manager: User, endpoint: str) -> None:
+    """Credential grant for an MCP server at RAW_SECRET. TOOL grants never cover it."""
+    grant_for(
+        db,
+        manager,
+        provider="mcp",
+        endpoint=endpoint,
+        purpose=DestinationPurpose.CREDENTIAL,
+        max_level="RAW_SECRET",
+    )
+
+
+def revoke_credential(db: Session, manager: User, endpoint: str) -> None:
+    revoke_destination_authorization__no_commit(
+        db,
+        actor=manager,
+        provider="mcp",
+        endpoint=endpoint,
+        purpose=DestinationPurpose.CREDENTIAL,
+        reason="pg test revoke credential",
+    )
+    db.commit()
+
+
 def revoke(db: Session, manager: User, provider: str, endpoint: str) -> None:
     revoke_destination_authorization__no_commit(
         db,

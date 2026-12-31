@@ -23,7 +23,10 @@ from hnydaqd.policy.tool_destination import (
 from sqlalchemy.orm import Session
 
 from onyx.db.engine.sql_engine import get_session_with_current_tenant
-from onyx.db.hnydaqd_connector_trust import check_tool_destination
+from onyx.db.hnydaqd_connector_trust import (
+    check_credential_destination,
+    check_tool_destination,
+)
 from shared_configs.contextvars import get_current_tenant_id
 
 logger = logging.getLogger(__name__)
@@ -95,13 +98,19 @@ def hnydaqd_external_tool_blocked(
 
 
 def hnydaqd_sandbox_mcp_blocked(
-    db_session: Session, *, tool_label: str, server_url: str | None
+    db_session: Session,
+    *,
+    tool_label: str,
+    server_url: str | None,
+    carries_credentials: bool,
 ) -> bool:
-    """True when the sandbox may not send MCP plumbing to this server.
+    """True when the sandbox may not send MCP traffic to this server.
 
-    Sandbox plumbing traffic carries no model-chosen data, so the level is PUBLIC.
-    A TOOL grant for the server URL is still required. Any doubt blocks, including an
-    audit failure. Call this before credentials are resolved or refreshed.
+    Plumbing carries no model-chosen data, but it still uses the tool clearance.
+    PUBLIC is never a shortcut. A TOOL grant at INTERNAL is required. When
+    credentials are sent, a CREDENTIAL grant at RAW_SECRET is required too. Any
+    doubt blocks, including an audit failure. Call this before credentials are
+    resolved or refreshed.
     """
     if gate_mode() == MODE_OFF:
         return False
@@ -111,14 +120,37 @@ def hnydaqd_sandbox_mcp_blocked(
     try:
         granted = check_tool_destination(
             db_session,
-            level=ClassificationLevel.PUBLIC.value,
+            level=ClassificationLevel.INTERNAL.value,
             destination=destination,
             tool_label=tool_label,
         )
+        if granted and carries_credentials:
+            granted = check_credential_destination(
+                db_session, server_url=server_url, tool_label=tool_label
+            )
     except Exception:
         logger.error("HNYDAQD sandbox MCP destination check raised for %s", tool_label)
         return True
     return not granted
+
+
+def recheck_credential_egress(*, server_url: str | None, tool_label: str) -> None:
+    """Raise ToolEgressDenied unless a CREDENTIAL grant covers this server now.
+
+    Call immediately before a tool sends credential headers or an OAuth token.
+    """
+    if gate_mode() == MODE_OFF:
+        return
+    try:
+        with get_session_with_current_tenant() as db_session:
+            granted = check_credential_destination(
+                db_session, server_url=server_url, tool_label=tool_label
+            )
+    except Exception:
+        logger.error("HNYDAQD credential recheck raised for %s", tool_label)
+        raise ToolEgressDenied("credential destination check failed")
+    if not granted:
+        raise ToolEgressDenied("MCP credential destination is not authorized")
 
 
 def recheck_tool_egress(guard: ToolEgressGuard | None) -> None:
