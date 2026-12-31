@@ -3515,6 +3515,11 @@ class ChatSession(Base):
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     # This chat created by OnyxBot
     onyxbot_flow: Mapped[bool] = mapped_column(Boolean, default=False)
+    # HNYDAQD: sessions created after the B3 migration are protected. Older rows
+    # stay False and keep their current behavior.
+    protected_context: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
     # Pinned at creation, so a later setting change cannot alter a live
     # session. NULL is an ordinary chat and records normally. Of the incognito
     # modes only FULL_HISTORY writes conversation content into messages.
@@ -3614,6 +3619,9 @@ class ChatResponseCheckpoint(Base):
     ownership_version: Mapped[int] = mapped_column(
         BigInteger, default=0, server_default="0"
     )
+    # HNYDAQD execution epoch: DB-side fence for ownership takeover. NULL until
+    # the fencing change writes it.
+    execution_epoch: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     state: Mapped[dict[str, JsonValue]] = mapped_column(PGJSONB)
     # The foreground child runs that the parked run waits for, by response ID,
     # so finding resumable runs reads no state.
@@ -3714,6 +3722,11 @@ class ChatMessage(Base):
     response_failure: Mapped[RunFailure | None] = mapped_column(
         PydanticType(RunFailure, sanitize_strings=True), nullable=True
     )
+    # HNYDAQD release state. NULL means unknown: fail-closed in protected
+    # context. Values are validated in hnydaqd.policy.release_state, not by a
+    # DB CHECK. Lengths match the longest enum value.
+    protection_class: Mapped[str | None] = mapped_column(String(19), nullable=True)
+    release_status: Mapped[str | None] = mapped_column(String(9), nullable=True)
     invoking_tool_call_id: Mapped[int | None] = mapped_column(
         Integer, nullable=True, index=True
     )

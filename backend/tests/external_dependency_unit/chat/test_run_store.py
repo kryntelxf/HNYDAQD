@@ -3392,3 +3392,241 @@ def test_runs_that_agents_start_check_the_token_rate_limit(
         )
     finally:
         assert coordinator.close(timeout=10)
+
+
+# DG-1 resume gate. Real application code on PostgreSQL. The gate reads the session that
+# owns the checkpoint: the response's own chat session, which is the child's session for
+# a child run. Status values are fixtures written directly to the rows.
+
+
+def _set_session_protection(db_session: Session, session_id: UUID, value: bool) -> None:
+    db_session.execute(
+        update(ChatSession)
+        .where(ChatSession.id == session_id)
+        .values(protected_context=value)
+    )
+    db_session.commit()
+
+
+def _set_session_statuses(
+    db_session: Session, session_id: UUID, value: str | None
+) -> None:
+    db_session.execute(
+        update(ChatMessage)
+        .where(ChatMessage.chat_session_id == session_id)
+        .values(release_status=value)
+    )
+    db_session.commit()
+
+
+def _resume_state(
+    db_session: Session, message_id: int
+) -> tuple[int | None, RunStatus | None, int, int | None]:
+    """Epoch and status of the response, then ownership version and epoch of its checkpoint."""
+    db_session.expire_all()
+    response = db_session.get(ChatMessage, message_id)
+    checkpoint = db_session.get(ChatResponseCheckpoint, message_id)
+    assert response is not None and checkpoint is not None
+    return (
+        response.execution_epoch,
+        response.response_status,
+        checkpoint.ownership_version,
+        checkpoint.execution_epoch,
+    )
+
+
+def _suspended_root(
+    branch: tuple[UUID, int], user_message: UserMessage
+) -> tuple[AgentCoordinator, str]:
+    owner = store(branch)
+    coordinator = AgentCoordinator()
+    view = owner.bind(
+        coordinator,
+        build_agent=never_restore("Parks the root run without restoring it"),
+    )
+    agent = fake_agent(
+        lambda *_: calls(call("question", "ask")),
+        agent_id=str(branch[0]),
+        tools=[ask_tool()],
+    )
+    run = agent.start(messages=[user_message], max_steps=2, coordinator=view)
+    assert run.wait_until_settled(timeout=10).status == RunStatus.SUSPENDED
+    assert run.wait_for_idle(timeout=10)
+    owner.handoff(run.id)
+    return coordinator, run.id
+
+
+def _suspended_child(
+    branch: tuple[UUID, int], user_message: UserMessage
+) -> tuple[AgentCoordinator, str]:
+    """A root that delegates to a background child, which parks and is handed off."""
+    owner = unpolled_store(branch)
+    coordinator = AgentCoordinator()
+    child_ids: list[str] = []
+    view = owner.bind(
+        coordinator,
+        build_agent=never_restore("Parks the child run without restoring it"),
+    )
+
+    def delegate(invocation: ToolInvocation) -> ToolResult:
+        child = invocation.agents.spawn_agent(
+            fake_agent(lambda *_: calls(call("ask")), tools=[ask_tool()]),
+            name="research",
+            description="Background research",
+            messages=[UserMessage(content="Research")],
+            max_steps=3,
+            lifetime=AgentLifetime.BACKGROUND,
+        )
+        child_ids.append(child.run_id)
+        running_child = view.run(child.run_id)
+        assert running_child is not None
+        assert (
+            running_child.wait_until_settled(timeout=10).status == RunStatus.SUSPENDED
+        )
+        assert running_child.wait_for_idle(timeout=10)
+        owner.handoff(child.run_id)
+        return ToolResult(content="paused")
+
+    root = delegating_root(
+        branch, agent_tool("delegate", delegate), answer="parent done"
+    ).start(messages=[user_message], max_steps=2, coordinator=view)
+    assert root.result(timeout=20).output.text == "parent done"
+    assert root.wait_for_idle(timeout=10)
+    assert len(child_ids) == 1
+    return coordinator, child_ids[0]
+
+
+def _resumer(branch: tuple[UUID, int]) -> tuple[ChatRunStore, AgentCoordinator]:
+    remote = unpolled_store(branch)
+    coordinator = AgentCoordinator()
+
+    def rebuild(checkpoint: ExecutionCheckpoint, _depth: int) -> Agent:
+        return fake_agent(
+            answering("done"),
+            agent_id=checkpoint.run_state.agent_id,
+            state=checkpoint.agent_state,
+            tools=[ask_tool()],
+        )
+
+    remote.bind(coordinator, build_agent=rebuild)
+    return remote, coordinator
+
+
+def test_protected_parent_with_discarded_message_denies_resume_without_side_effects(
+    branch: tuple[UUID, int], db_session: Session, user_message: UserMessage
+) -> None:
+    owner_coordinator, run_id = _suspended_root(branch, user_message)
+    remote, resume_coordinator = _resumer(branch)
+    try:
+        _set_session_protection(db_session, branch[0], True)
+        _set_session_statuses(db_session, branch[0], "DISCARDED")
+        before = _resume_state(db_session, int(run_id))
+        with pytest.raises(OnyxError) as raised:
+            remote.resume(run_id, context=AgentState())
+        assert raised.value.error_code == OnyxErrorCode.PROTECTED_CONTEXT_DENIED
+        # A denied resume advances no epoch and changes no ownership or claim state.
+        assert _resume_state(db_session, int(run_id)) == before
+    finally:
+        _set_session_statuses(db_session, branch[0], None)
+        _set_session_protection(db_session, branch[0], False)
+        resume_coordinator.close(timeout=1)
+        owner_coordinator.close(timeout=1)
+
+
+def test_protected_child_with_discarded_message_denies_child_resume(
+    branch: tuple[UUID, int], db_session: Session, user_message: UserMessage
+) -> None:
+    owner_coordinator, child_run_id = _suspended_child(branch, user_message)
+    child_session_id = db_session.get(ChatMessage, int(child_run_id))
+    assert child_session_id is not None
+    child_session = child_session_id.chat_session_id
+    assert child_session != branch[0]
+    remote, resume_coordinator = _resumer(branch)
+    try:
+        _set_session_protection(db_session, child_session, True)
+        _set_session_statuses(db_session, child_session, "DISCARDED")
+        before = _resume_state(db_session, int(child_run_id))
+        with pytest.raises(OnyxError) as raised:
+            remote.resume(child_run_id, context=AgentState())
+        assert raised.value.error_code == OnyxErrorCode.PROTECTED_CONTEXT_DENIED
+        assert _resume_state(db_session, int(child_run_id)) == before
+    finally:
+        _set_session_statuses(db_session, child_session, None)
+        _set_session_protection(db_session, child_session, False)
+        resume_coordinator.close(timeout=1)
+        owner_coordinator.close(timeout=1)
+
+
+def test_protected_parent_does_not_deny_a_clean_child_checkpoint(
+    branch: tuple[UUID, int], db_session: Session, user_message: UserMessage
+) -> None:
+    # The child's checkpoint copies only the child's session. The gate reads that session.
+    owner_coordinator, child_run_id = _suspended_child(branch, user_message)
+    child_session = db_session.get(ChatMessage, int(child_run_id))
+    assert child_session is not None
+    child_session_id = child_session.chat_session_id
+    remote, resume_coordinator = _resumer(branch)
+    try:
+        _set_session_protection(db_session, branch[0], True)
+        _set_session_statuses(db_session, branch[0], "DISCARDED")
+        resumed = remote.resume(child_run_id, context=AgentState())
+        assert resumed is not None
+        resumed.submit(
+            HumanToolAnswer(
+                request_id="answer",
+                decision=InputDecision.RESULT,
+                result=ToolResult(content="approved"),
+            )
+        )
+        assert resumed.result(timeout=20).output.text == "done"
+    finally:
+        _set_session_statuses(db_session, branch[0], None)
+        _set_session_protection(db_session, branch[0], False)
+        _set_session_statuses(db_session, child_session_id, None)
+        resume_coordinator.close(timeout=1)
+        owner_coordinator.close(timeout=1)
+
+
+@pytest.mark.parametrize("stored_status", [None, "released"])
+def test_protected_session_with_missing_or_unknown_status_denies_resume(
+    branch: tuple[UUID, int],
+    db_session: Session,
+    user_message: UserMessage,
+    stored_status: str | None,
+) -> None:
+    owner_coordinator, run_id = _suspended_root(branch, user_message)
+    remote, resume_coordinator = _resumer(branch)
+    try:
+        _set_session_protection(db_session, branch[0], True)
+        _set_session_statuses(db_session, branch[0], stored_status)
+        with pytest.raises(OnyxError) as raised:
+            remote.resume(run_id, context=AgentState())
+        assert raised.value.error_code == OnyxErrorCode.PROTECTED_CONTEXT_DENIED
+    finally:
+        _set_session_statuses(db_session, branch[0], None)
+        _set_session_protection(db_session, branch[0], False)
+        resume_coordinator.close(timeout=1)
+        owner_coordinator.close(timeout=1)
+
+
+def test_unprotected_legacy_resume_is_unchanged(
+    branch: tuple[UUID, int], db_session: Session, user_message: UserMessage
+) -> None:
+    owner_coordinator, run_id = _suspended_root(branch, user_message)
+    remote, resume_coordinator = _resumer(branch)
+    try:
+        # Legacy messages have no release status. An unprotected session must still resume.
+        _set_session_statuses(db_session, branch[0], None)
+        resumed = remote.resume(run_id, context=AgentState())
+        assert resumed is not None
+        resumed.submit(
+            HumanToolAnswer(
+                request_id="answer",
+                decision=InputDecision.RESULT,
+                result=ToolResult(content="approved"),
+            )
+        )
+        assert resumed.result(timeout=20).output.text == "done"
+    finally:
+        resume_coordinator.close(timeout=1)
+        owner_coordinator.close(timeout=1)

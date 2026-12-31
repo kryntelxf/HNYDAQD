@@ -49,6 +49,8 @@ chain. A damaged tail stops appends (counted as a persist failure) instead of
 silently starting a new chain. A write failure never blocks the user request.
 Chosen over a database table to avoid Onyx schema migrations in a prototype.
 
+**Provider Configuration Audit Exception (2026-12-28, approved design direction, not yet implemented).** A change to an `LLMProvider` that affects trust (endpoint, provider type, model, network or egress profile, declared logging or storage policy) is audited synchronously to an external, append-only sink. The sink must acknowledge the intent before the local change is committed, and must acknowledge a COMMIT record after it. A provider counts as verified only after that COMMIT is acknowledged. If the sink does not acknowledge the intent, the change is rejected (fail-closed) and the configuration is not changed. If the local change is committed but the sink does not acknowledge the COMMIT record, the configuration stays changed, and the provider counts as EXTERNAL until the COMMIT is acknowledged (see Part 1, sections 7.3 and 7.4). An applied change invalidates the previous verification at once. This exception covers `LLMProvider` writes only. It does not cover other `/admin` or `/manage` routes, and it does not change the non-blocking rule for ordinary requests. It replaces the file-only mechanism for these changes. See `docs/hnydaqd/PROVIDER_TRUST_SPEC_PART1.md` and `docs/hnydaqd/PROVIDER_TRUST_SPEC_PART2.md`.
+
 ## SD-012: Anchors are plain statements stored outside the audited host
 An anchor says "N records, last hash H at time T". It needs no infrastructure,
 so a founder can keep anchors in a private repository, an email thread, or a
@@ -68,3 +70,59 @@ is accepted and documented.
 ## SD-010: Documentation states evidence level
 Controls are labeled WIRED, LIBRARY ONLY, or OPEN. Passing unit tests is not
 presented as proof of security.
+
+## Keputusan desain (2026-12-28)
+
+### Persetujuan desain (2026-12-28, D1–D8)
+Status: APPROVED DESIGN DIRECTION. Bukan izin implementasi.
+
+- D1 O3: tanda tangan approver, kunci publik saja di aplikasi.
+- D2 pembagian kunci hanya untuk pemulihan.
+- D3 2-dari-3 sebagai rancangan awal untuk rahasia non-personal. Kunci privat approver tidak dibagi.
+- D4 PROVIDER_APPROVER: identitas bernama, MFA, pemohon bukan pengesah, independensi dari proses di luar aplikasi.
+- D5 independensi tidak terbukti, provider EXTERNAL.
+- D6 audit provider sinkron, fail-closed.
+- D7 SD-011 disesuaikan (Provider Configuration Audit Exception).
+- D8 kontrol egress eksternal belum boleh diklaim tersedia.
+
+Spesifikasi: `PROVIDER_TRUST_SPEC_PART1.md` (bagian 1–8) dan `PROVIDER_TRUST_SPEC_PART2.md` (bagian 9–14). Keputusan terbuka ada di bagian 12 Part 2.
+
+### Amendemen Provider Configuration Audit Exception (2026-12-28, revisi 2)
+- Status PRIVATE hanya boleh dihasilkan setelah COMMIT eksternal diakui sink. Lihat Provider Configuration Audit Exception di atas dan `PROVIDER_TRUST_SPEC_PART1.md` 7.3.
+- Tata kelola register kunci publik berstatus usulan. Pemilik register independensi belum ditetapkan dan merupakan penghambat operasional.
+
+## SD-018: DG-1 scope correction (2026-12-31)
+
+Status: PROVISIONAL. Supersedes the scope described in SD-017.
+
+- The gate reads the session that owns the checkpoint: the chat session of the resumed response
+  (`ChatMessage.chat_session_id` of `saved.message_id`). The checkpoint row is keyed by that message.
+  Its question, steps, and the earlier runs of its agent are stored in that session.
+- Root ancestry is not used to choose the session. A child run's session is its own `ChatSession`,
+  linked to its spawning message. The root session is a different session.
+- The read is `read_resume_protection__no_commit` (`onyx/db/chat_checkpoint.py`). It returns None
+  when the response or its session is missing, or when the protection flag is missing. The resume
+  then fails closed with `PROTECTED_CONTEXT_DENIED`.
+- Gate and claim run in one transaction. READ COMMITTED does not lock the rows the gate reads. A writer
+  that commits between the gate read and the claim is not seen. The claim locks the response row only.
+  See the race analysis in the session report. Not claimed safe.
+- Evidence: six application tests in `tests/external_dependency_unit/chat/test_run_store.py`
+  (DG-1 section). NOT EXECUTED in this environment. Pure tests: `test_checkpoint_resume_gate.py`.
+- Summary scope: the summary lookup on the resume path (`find_summary_for_ancestry`) filters on the
+  response's own `chat_session_id`. Compaction writes the summary row into that same session, with
+  `release_status` HELD. The gate therefore reads a status for the summary row.
+- Retry scope: `dispatch_pending_chat_messages` reaches `start_chat_turn`, then the turn that calls
+  `store.resume` (`onyx/chat/execution.py`, around line 684). The gate covers this path because
+  `resume` is the single entry for it. Evidence is by code path. No application test exercises
+  the denied retry.
+
+## Race contract (DG-1, no locks added)
+
+- Current limitation: the gate and the claim share a transaction. READ COMMITTED does not lock the rows
+  the gate reads. A `DISCARDED` write that commits between them is not seen. Atomicity is not claimed.
+- No production writer sets `DISCARDED` today. The risk is latent.
+- Contract: any future production transition to `DISCARDED` must coordinate with checkpoint resume
+  through a shared, consistent locking protocol.
+- Required before that writer ships: an agreed lock order across the session row and the response row,
+  deadlock review across all paths that lock them, and concurrency tests that fail without the lock.
+- Atomicity becomes an acceptance requirement when that writer is introduced.

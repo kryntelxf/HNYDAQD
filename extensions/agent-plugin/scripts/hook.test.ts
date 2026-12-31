@@ -15,6 +15,8 @@ type Host = "claude" | "codex";
 
 let server: ReturnType<typeof Bun.serve>;
 let prefetchEnv: Record<string, string>;
+// Headers of the last raw-search request the fake server received.
+let lastSearchHeaders: Headers | null = null;
 const dataDirs: string[] = [];
 
 // The developer's own plugin settings must not leak into the hook under test.
@@ -29,7 +31,8 @@ beforeAll(() => {
     port: 0,
     fetch: (req) =>
       new URL(req.url).pathname === "/api/search/raw" && req.method === "POST"
-        ? Response.json({
+        ? ((lastSearchHeaders = req.headers),
+          Response.json({
             results: [
               {
                 title: "Refund policy",
@@ -39,7 +42,7 @@ beforeAll(() => {
                 updated_at: "2026-01-01",
               },
             ],
-          })
+          }))
         : new Response("not found", { status: 404 }),
   });
   prefetchEnv = {
@@ -114,6 +117,15 @@ describe("Codex continuation", () => {
     });
     expect(s.state()).toEqual({ consulted: true, awaitingFullSearch: false });
     expect(await s.run("codex", { hook_event_name: "Stop", stop_hook_active: false })).toBeNull();
+  });
+});
+
+describe("retrieval client identity", () => {
+  test("the raw search declares the dedicated agent plugin identity", async () => {
+    // The server fixes this identity at PUBLIC. A header of "mcp" would inherit the MCP ceiling.
+    lastSearchHeaders = null;
+    await prefetchThenStop("claude");
+    expect(lastSearchHeaders?.get("X-HNYDAQD-Client")).toBe("agent_plugin");
   });
 });
 

@@ -3,6 +3,11 @@ from datetime import datetime, timedelta, timezone
 from typing import Tuple
 from uuid import UUID
 
+from hnydaqd.policy.release_state import (
+    STAMP_PROTECTION,
+    STAMP_STATUS,
+    history_readable,
+)
 from pydantic import TypeAdapter
 from sqlalchemy import (
     Integer,
@@ -367,6 +372,8 @@ def create_chat_session(
     session_id: UUID | None = None,
 ) -> ChatSession:
     chat_session = ChatSession(
+        # Sessions created by this code are protected (B3).
+        protected_context=True,
         # Caller-supplied only for incognito, where uploads name the session
         # before it exists so the server can verify them.
         **({"id": session_id} if session_id is not None else {}),
@@ -918,6 +925,8 @@ def get_or_create_root_message(
             message="",
             token_count=0,
             message_type=MessageType.SYSTEM,
+            protection_class=STAMP_PROTECTION.value,
+            release_status=STAMP_STATUS.value,
         )
         db_session.add(new_root_message)
         db_session.commit()
@@ -984,6 +993,8 @@ def reserve_chat_response_ids(
             token_count=15,
             message_type=MessageType.ASSISTANT,
             model_display_name=display_name,
+            protection_class=STAMP_PROTECTION.value,
+            release_status=STAMP_STATUS.value,
         )
         db_session.add(msg)
         reserved.append(msg)
@@ -1186,6 +1197,8 @@ def create_new_chat_message(
             skill_messages=skill_messages or [],
             error=error,
             reasoning_tokens=reasoning_tokens,
+            protection_class=STAMP_PROTECTION.value,
+            release_status=STAMP_STATUS.value,
         )
         db_session.add(new_chat_message)
 
@@ -1666,6 +1679,37 @@ def load_message_branch(
     *,
     any_branch: bool = False,
 ) -> tuple[list[ChatMessage], ChatMessage]:
+    """Select the branch, then deny the turn if protected history is unreadable.
+
+    In a protected session every message must be readable there. A message
+    that is not readable fails the turn, so the model never sees it. Legacy
+    sessions are not checked.
+    """
+    chat_history, parent_message = _select_message_branch(
+        chat_session_id, parent_id, db_session, any_branch=any_branch
+    )
+    chat_session = db_session.get(ChatSession, chat_session_id)
+    protected = chat_session is not None and chat_session.protected_context
+    for message in [*chat_history, parent_message]:
+        if not history_readable(
+            message.protection_class,
+            message.release_status,
+            session_protected=protected,
+        ):
+            raise OnyxError(
+                OnyxErrorCode.PROTECTED_CONTEXT_DENIED,
+                "Protected session history holds content that is not readable here",
+            )
+    return chat_history, parent_message
+
+
+def _select_message_branch(
+    chat_session_id: UUID,
+    parent_id: int | None,
+    db_session: Session,
+    *,
+    any_branch: bool = False,
+) -> tuple[list[ChatMessage], ChatMessage]:
     """Select the requested branch before adding a user message.
 
     The parent must be on the selected branch, unless `any_branch`: then a
@@ -1782,11 +1826,26 @@ def find_summary_for_branch(
     """Find the summary on the nearest selected ancestor, regardless of save time."""
     if not chat_history:
         return None
-    return find_summary_for_ancestry(
+    session_id = chat_history[0].chat_session_id
+    summary = find_summary_for_ancestry(
         db_session,
-        chat_history[0].chat_session_id,
+        session_id,
         [message.id for message in reversed(chat_history)],
     )
+    if summary is None:
+        return None
+    chat_session = db_session.get(ChatSession, session_id)
+    protected = chat_session is not None and chat_session.protected_context
+    if not history_readable(
+        summary.protection_class,
+        summary.release_status,
+        session_protected=protected,
+    ):
+        raise OnyxError(
+            OnyxErrorCode.PROTECTED_CONTEXT_DENIED,
+            "Protected session summary is not readable here",
+        )
+    return summary
 
 
 def get_selected_branch(

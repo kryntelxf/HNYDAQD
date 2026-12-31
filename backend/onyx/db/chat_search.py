@@ -1,7 +1,8 @@
 from typing import List, Optional, Tuple
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, column, desc, func, select
+from hnydaqd.policy.release_state import ReleaseStatus
+from sqlalchemy import ColumnElement, and_, column, desc, func, or_, select
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy.sql.expression import ColumnClause
 
@@ -65,6 +66,9 @@ def search_chat_sessions(
     ]
     if user_id is not None:
         base_conditions.append(ChatSession.user_id == user_id)
+    else:
+        # Cross-user search never matches protected sessions (B4).
+        base_conditions.append(ChatSession.protected_context.is_(False))
     if not include_deleted:
         base_conditions.append(ChatSession.deleted.is_(False))
 
@@ -84,6 +88,16 @@ def search_chat_sessions(
         .join(ChatSession, ChatMessage.chat_session_id == ChatSession.id)
         .where(*base_conditions)
         .where(visible_chat_messages_filter())
+        # Released check runs before matching, so unreleased text never matches (B4).
+        .where(
+            or_(
+                ChatSession.protected_context.is_(False),
+                and_(
+                    ChatMessage.protection_class.is_not(None),
+                    ChatMessage.release_status == ReleaseStatus.RELEASED.value,
+                ),
+            )
+        )
         .where(message_tsv.op("@@")(ts_query))
     )
 
