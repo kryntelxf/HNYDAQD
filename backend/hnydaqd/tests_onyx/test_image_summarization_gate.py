@@ -86,12 +86,12 @@ def test_internal_image_follows_provider_policy_and_is_summarized(vision) -> Non
     assert out[0].processed_sections[0].text == "synthetic image summary"
 
 
-def test_raw_secret_image_is_allowed_on_declared_private_model(vision, monkeypatch) -> None:
+def test_raw_secret_image_label_refuses_before_summarization(vision, monkeypatch) -> None:
     ip, counter = vision
     monkeypatch.setenv("HNYDAQD_PRIVATE_LLM_PROVIDERS", "ollama")
-    out = ip._process_image_sections([_document(_managed("RAW_SECRET"))], _llm("ollama"))
-    assert counter["calls"] == 1
-    assert out[0].processed_sections[0].text == "synthetic image summary"
+    with pytest.raises(ProviderRoutingError):
+        ip._process_image_sections([_document(_managed("RAW_SECRET"))], _llm("ollama"))
+    assert counter["calls"] == 0
 
 
 def test_no_llm_means_no_summarization_and_no_guard(vision) -> None:

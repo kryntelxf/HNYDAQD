@@ -42,21 +42,21 @@ def test_external_provider_is_blocked_by_default() -> None:
     assert d.blocked_providers == ("openai",)
 
 
-def test_private_provider_is_allowed(monkeypatch) -> None:
+def test_private_label_does_not_allow_llm(monkeypatch) -> None:
     monkeypatch.setenv("HNYDAQD_PRIVATE_LLM_PROVIDERS", "ollama")
-    assert _check(["ollama"]).allowed is True
+    assert _check(["ollama"]).allowed is False
 
 
-def test_enterprise_safe_allowed_for_confidential(monkeypatch) -> None:
+def test_enterprise_safe_label_does_not_allow_confidential(monkeypatch) -> None:
     monkeypatch.setenv("HNYDAQD_ENTERPRISE_SAFE_LLM_PROVIDERS", "azure")
-    assert _check(["azure"]).allowed is True
+    assert _check(["azure"]).allowed is False
 
 
 def test_every_selected_model_must_pass(monkeypatch) -> None:
     monkeypatch.setenv("HNYDAQD_PRIVATE_LLM_PROVIDERS", "ollama")
     d = _check(["ollama", "openai"])
     assert d.allowed is False
-    assert d.blocked_providers == ("openai",)
+    assert d.blocked_providers == ("ollama", "openai")
 
 
 def test_relaxed_to_internal_allows_external(monkeypatch) -> None:

@@ -163,13 +163,14 @@ def test_control_declared_local_model_receives_the_query(
     assert listener.carries(QUERY_MARKER)
 
 
-def test_control_declared_private_cloud_receives_the_query(
+def test_private_label_on_cloud_sends_nothing(
     listener: _Listener, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Negative control: a label cannot make a cloud provider PRIVATE.
     monkeypatch.setenv("HNYDAQD_PRIVATE_EMBEDDING_PROVIDERS", "openai")
-    _encode_query_allowed(_cloud(listener.port))
-    assert listener.received
-    assert listener.carries(QUERY_MARKER)
+    with pytest.raises(ProviderRoutingError):
+        _cloud(listener.port).encode([QUERY_MARKER], text_type=EmbedTextType.QUERY)
+    assert listener.received == []
 
 
 # Static warm-up: constant text only, local only.

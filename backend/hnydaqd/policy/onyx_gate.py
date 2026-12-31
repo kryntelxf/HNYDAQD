@@ -21,8 +21,8 @@ __all__ = ["CLIENT_HEADER", "CLIENT_MCP", "MCP_CLIENT_PROVIDER", "client_provide
 
 T = TypeVar("T")
 
-# Token for the search "decision model" (a hosted ranking API). Treated as an
-# EXTERNAL provider unless the operator lists it in HNYDAQD_PRIVATE_LLM_PROVIDERS.
+# Token for the search "decision model" (a hosted ranking API). Always EXTERNAL:
+# no label or name can raise it.
 DECISION_MODEL_PROVIDER = "decision_model"
 UNKNOWN_PROVIDER = "unknown"
 

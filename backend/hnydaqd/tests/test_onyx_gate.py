@@ -64,12 +64,12 @@ def test_unknown_provider_is_treated_as_external() -> None:
     assert [c.document_id for c in out] == ["a"]
 
 
-def test_decision_model_private_only_when_operator_declares_it(monkeypatch) -> None:
+def test_decision_model_label_does_not_raise_ceiling(monkeypatch) -> None:
     from hnydaqd.config import ClassificationLevel
 
     assert provider_ceiling(DECISION_MODEL_PROVIDER) == ClassificationLevel.INTERNAL
     monkeypatch.setenv("HNYDAQD_PRIVATE_LLM_PROVIDERS", DECISION_MODEL_PROVIDER)
-    assert provider_ceiling(DECISION_MODEL_PROVIDER) == ClassificationLevel.RAW_SECRET
+    assert provider_ceiling(DECISION_MODEL_PROVIDER) == ClassificationLevel.INTERNAL
 
 
 def test_direct_display_uses_role_clearance_only() -> None:
@@ -97,12 +97,12 @@ def test_client_providers_only_when_the_header_is_present() -> None:
     assert CLIENT_HEADER == "X-HNYDAQD-Client"
 
 
-def test_mcp_client_is_external_unless_declared_private(monkeypatch) -> None:
+def test_mcp_client_label_does_not_raise_ceiling(monkeypatch) -> None:
     from hnydaqd.config import ClassificationLevel
 
     assert provider_ceiling(MCP_CLIENT_PROVIDER) == ClassificationLevel.INTERNAL
     monkeypatch.setenv("HNYDAQD_PRIVATE_LLM_PROVIDERS", MCP_CLIENT_PROVIDER)
-    assert provider_ceiling(MCP_CLIENT_PROVIDER) == ClassificationLevel.RAW_SECRET
+    assert provider_ceiling(MCP_CLIENT_PROVIDER) == ClassificationLevel.INTERNAL
 
 
 def test_owner_results_sent_to_an_mcp_client_are_capped(monkeypatch) -> None:

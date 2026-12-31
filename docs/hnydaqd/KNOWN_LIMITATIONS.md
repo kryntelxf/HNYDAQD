@@ -228,3 +228,28 @@ encryption wiring with a KMS, and an independent security review.
   restore LLM functionality.
 - Deploy every instance to a version with `InputSource.UNKNOWN` together. Old readers fail on
   stored "unknown" values.
+
+## Sprint 2P: provider trust and local model boundary
+
+Scope: the LLM and embedding trust classes, the local embedding endpoint check,
+and the trust-mutation lock protocol. This is not a claim about the whole product.
+
+- Verified by pure tests only (no PostgreSQL, no listener, no Docker): the
+  endpoint allowlist, label and name refusals, the no-redirect transport, and the
+  AST placement checks. The pure suite passes; these checks do not prove runtime
+  behavior.
+- Not executed here: PostgreSQL authorization tests, the revocation race test,
+  the real HTTP listener tests, the document-boundary tests, and migration
+  upgrade, downgrade, and upgrade. They require PostgreSQL and Docker.
+- The endpoint check does not prove network isolation. Isolation is a deployment
+  responsibility (see DEPLOYMENT.md).
+- No LLM path is verified as local. Every LLM provider is EXTERNAL until a
+  verification mechanism exists and is tested at runtime.
+- Enterprise-safe LLM labels no longer raise the retrieval ceiling. A grant-aware
+  retrieval path is not implemented.
+- The global `require_permission` path still admits `FULL_ADMIN_PANEL_ACCESS`
+  holders. HNYDAQD permissions avoid that path, but the global function is not
+  changed.
+- A restricted-permission route check can be stale between the check and the
+  handler. The route guard is not authoritative for mutations; the mutations
+  re-check under the guard lock.

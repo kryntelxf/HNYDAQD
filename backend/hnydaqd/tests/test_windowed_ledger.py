@@ -120,16 +120,16 @@ def _gate(chunks, user="owner"):
     )
 
 
-def test_gate_drops_chunks_over_budget(monkeypatch) -> None:
-    monkeypatch.setenv("HNYDAQD_PRIVATE_LLM_PROVIDERS", "ollama")
+def test_gate_drops_chunks_over_budget(monkeypatch, verified_local_llm) -> None:
     monkeypatch.setenv("HNYDAQD_LEDGER_MAX_DOCS", "2")
     d = _gate([_conf("d1"), _conf("d2"), _conf("d3")])
     assert [c.document_id for c in d.allowed] == ["d1", "d2"]
     assert d.ledger_blocked_count == 1
 
 
-def test_gate_budget_is_cumulative_across_calls(monkeypatch) -> None:
-    monkeypatch.setenv("HNYDAQD_PRIVATE_LLM_PROVIDERS", "ollama")
+def test_gate_budget_is_cumulative_across_calls(
+    monkeypatch, verified_local_llm
+) -> None:
     monkeypatch.setenv("HNYDAQD_LEDGER_MAX_DOCS", "2")
     assert len(_gate([_conf("d1")]).allowed) == 1
     assert len(_gate([_conf("d2")]).allowed) == 1
@@ -155,8 +155,9 @@ def test_audit_mode_logs_but_does_not_drop(monkeypatch) -> None:
     assert d.ledger_blocked_count == 1
 
 
-def test_gate_audit_event_for_ledger_has_counts_only(monkeypatch) -> None:
-    monkeypatch.setenv("HNYDAQD_PRIVATE_LLM_PROVIDERS", "ollama")
+def test_gate_audit_event_for_ledger_has_counts_only(
+    monkeypatch, verified_local_llm
+) -> None:
     monkeypatch.setenv("HNYDAQD_LEDGER_MAX_DOCS", "1")
     _gate([_conf("secret-doc-a"), _conf("secret-doc-b")], user="u-audit")
     last = default_audit_sink.get_records()[-1]
@@ -165,8 +166,24 @@ def test_gate_audit_event_for_ledger_has_counts_only(monkeypatch) -> None:
     assert default_audit_sink.verify_integrity() is True
 
 
-def test_dropped_chunk_is_not_recorded_in_usage(monkeypatch) -> None:
-    monkeypatch.setenv("HNYDAQD_PRIVATE_LLM_PROVIDERS", "ollama")
+def test_dropped_chunk_is_not_recorded_in_usage(monkeypatch, verified_local_llm) -> None:
     monkeypatch.setenv("HNYDAQD_LEDGER_MAX_DOCS", "1")
     _gate([_conf("d1"), _conf("d2")])
     assert default_windowed_ledger.usage("owner") == (1, 1)
+
+
+@pytest.fixture
+def verified_local_llm(monkeypatch):
+    """Test stub only: treat the LLM as a verified local model (PRIVATE).
+
+    Production never returns PRIVATE for an LLM. See test_llm_label_never_private.
+    This stub keeps the gate mechanics under test at a RAW_SECRET ceiling.
+    """
+    import hnydaqd.policy.retrieval as retrieval_module
+    from hnydaqd.providers.router import ProviderType
+
+    monkeypatch.setattr(
+        retrieval_module,
+        "classify_onyx_llm_provider",
+        lambda _provider: ProviderType.PRIVATE,
+    )

@@ -100,8 +100,17 @@ def test_owner_with_external_provider_is_capped_at_internal() -> None:
     assert SYNTHETIC_SECRET not in " ".join(c.content for c in d.allowed)
 
 
-def test_owner_with_private_provider_sees_raw_secret(monkeypatch) -> None:
+def test_owner_label_on_private_name_does_not_see_raw_secret(monkeypatch) -> None:
     monkeypatch.setenv("HNYDAQD_PRIVATE_LLM_PROVIDERS", "ollama")
+    d = gate_retrieved_chunks(
+        _corpus(), user_id="owner", user_role=UserRole.OWNER, llm_providers=["ollama"]
+    )
+    assert _ids(d) == {"pub", "int"}
+
+
+def test_owner_with_verified_local_llm_sees_raw_secret(
+    monkeypatch, verified_local_llm
+) -> None:
     d = gate_retrieved_chunks(
         _corpus(), user_id="owner", user_role=UserRole.OWNER, llm_providers=["ollama"]
     )
@@ -114,12 +123,13 @@ def test_weakest_provider_wins(monkeypatch) -> None:
     assert ceiling == ClassificationLevel.INTERNAL
 
 
-def test_scientist_on_enterprise_safe_gets_confidential(monkeypatch) -> None:
+def test_scientist_enterprise_safe_label_does_not_get_confidential(monkeypatch) -> None:
+    # Label alone grants no CONFIDENTIAL ceiling. Destination grants are the path.
     monkeypatch.setenv("HNYDAQD_ENTERPRISE_SAFE_LLM_PROVIDERS", "azure")
     d = gate_retrieved_chunks(
         _corpus(), user_id="s1", user_role=UserRole.SCIENTIST, llm_providers=["azure"]
     )
-    assert _ids(d) == {"pub", "int", "conf"}
+    assert _ids(d) == {"pub", "int"}
 
 
 def test_audit_event_has_counts_but_no_content() -> None:
@@ -172,8 +182,19 @@ def test_federated_chunk_without_trusted_metadata_is_blocked_on_external() -> No
     assert d.blocked_by_level == {"RAW_SECRET": 1}
 
 
-def test_federated_chunk_reaches_only_a_private_model_for_the_owner(monkeypatch) -> None:
+def test_federated_chunk_label_alone_does_not_release_to_owner(monkeypatch) -> None:
     monkeypatch.setenv("HNYDAQD_PRIVATE_LLM_PROVIDERS", "ollama")
+    chunk = FakeChunk("slack-msg", "x", {})
+    chunk.is_federated = True
+    owner = gate_retrieved_chunks(
+        [chunk], user_id="o", user_role=UserRole.OWNER, llm_providers=["ollama"]
+    )
+    assert owner.allowed == []
+
+
+def test_federated_chunk_reaches_only_a_verified_model_for_the_owner(
+    monkeypatch, verified_local_llm
+) -> None:
     chunk = FakeChunk("slack-msg", "x", {})
     chunk.is_federated = True
     owner = gate_retrieved_chunks(
@@ -184,3 +205,19 @@ def test_federated_chunk_reaches_only_a_private_model_for_the_owner(monkeypatch)
     )
     assert len(owner.allowed) == 1
     assert investor.allowed == []
+
+
+@pytest.fixture
+def verified_local_llm(monkeypatch):
+    """Test stub only: treat the LLM as a verified local model (PRIVATE).
+
+    Production never returns PRIVATE for an LLM. See test_llm_label_never_private.
+    """
+    import hnydaqd.policy.retrieval as retrieval_module
+    from hnydaqd.providers.router import ProviderType
+
+    monkeypatch.setattr(
+        retrieval_module,
+        "classify_onyx_llm_provider",
+        lambda _provider: ProviderType.PRIVATE,
+    )

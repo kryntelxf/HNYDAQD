@@ -151,10 +151,10 @@ def test_search_tool_gate_counts_decision_model_as_external(monkeypatch) -> None
         FakeChunk("int", metadata=_meta("INTERNAL")),
         FakeChunk("raw", metadata=_meta("RAW_SECRET")),
     ]
-    # Private model alone may receive RAW_SECRET for an OWNER...
+    # A private label does not lift the ceiling: RAW_SECRET stays blocked.
     out_without = SearchTool._apply_hnydaqd_gate(without, chunks)
-    assert {c.document_id for c in out_without} == {"int", "raw"}
-    # ...but an undeclared hosted decision model caps the ceiling at INTERNAL.
+    assert {c.document_id for c in out_without} == {"int"}
+    # A hosted decision model also caps the ceiling at INTERNAL.
     out_with = SearchTool._apply_hnydaqd_gate(with_decision, chunks)
     assert {c.document_id for c in out_with} == {"int"}
 
@@ -206,16 +206,16 @@ def test_open_url_blocks_raw_secret_on_external_or_unknown_provider(monkeypatch)
     assert missing == {"raw-doc"}
 
 
-def test_open_url_allows_owner_on_private_provider(monkeypatch) -> None:
+def test_open_url_label_does_not_allow_owner_raw_secret(monkeypatch) -> None:
     monkeypatch.setenv("HNYDAQD_PRIVATE_LLM_PROVIDERS", "ollama")
     found, missing = _open_url_result(
         monkeypatch, user=_admin_user(), llm_provider="ollama"
     )
-    assert found == {"raw-doc", "int-doc"}
-    assert missing == set()
+    assert found == {"int-doc"}
+    assert missing == {"raw-doc"}
 
 
-def test_open_url_blocks_raw_secret_for_non_admin_even_on_private(monkeypatch) -> None:
+def test_open_url_blocks_raw_secret_for_non_admin_even_with_label(monkeypatch) -> None:
     monkeypatch.setenv("HNYDAQD_PRIVATE_LLM_PROVIDERS", "ollama")
     plain = SimpleNamespace(id="u2", email="plain@example.com", is_verified=True)
     found, missing = _open_url_result(monkeypatch, user=plain, llm_provider="ollama")
@@ -360,7 +360,15 @@ def test_revocation_takes_effect_on_the_next_request(monkeypatch) -> None:
     from hnydaqd.identity.onyx_user import resolve_hnydaqd_role
     from hnydaqd.policy.onyx_gate import gate_chunks_for_user
 
-    monkeypatch.setenv("HNYDAQD_PRIVATE_LLM_PROVIDERS", "ollama")
+    import hnydaqd.policy.retrieval as retrieval_module
+    from hnydaqd.providers.router import ProviderType
+
+    # Stub: a verified local model. Production never classifies an LLM as PRIVATE.
+    monkeypatch.setattr(
+        retrieval_module,
+        "classify_onyx_llm_provider",
+        lambda _provider: ProviderType.PRIVATE,
+    )
     user = User(
         email="former-admin@example.com",
         hashed_password="x",
@@ -404,9 +412,9 @@ def test_search_tool_gate_treats_an_mcp_client_as_an_external_model(monkeypatch)
         return {c.document_id for c in SearchTool._apply_hnydaqd_gate(fake, chunks)}
 
     monkeypatch.setenv("HNYDAQD_PRIVATE_LLM_PROVIDERS", "ollama")
-    assert run(None) == {"int", "raw"}  # the owner's own screen
+    assert run(None) == {"int"}  # a label does not lift the owner's own screen
     assert run("mcp") == {"int"}  # result leaves for the client's model
     assert run("mcp", retrieval_only=False) == {"int"}  # non-raw /search too
 
     monkeypatch.setenv("HNYDAQD_PRIVATE_LLM_PROVIDERS", "ollama,mcp_client")
-    assert run("mcp") == {"int", "raw"}  # operator declared the client private
+    assert run("mcp") == {"int"}  # a label cannot lift the fixed client ceiling

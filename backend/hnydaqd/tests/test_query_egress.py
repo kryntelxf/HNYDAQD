@@ -10,7 +10,7 @@ from hnydaqd.providers.router import ProviderRoutingError
 
 BACKEND = Path(__file__).resolve().parents[2]
 SEARCH_NLP = BACKEND / "onyx" / "natural_language_processing" / "search_nlp_models.py"
-LOCAL = "indexing-model-server:9000"
+LOCAL = "10.0.0.5:9000"
 ENV_KEYS = (
     "HNYDAQD_PRIVATE_EMBEDDING_PROVIDERS",
     "HNYDAQD_ENTERPRISE_SAFE_EMBEDDING_PROVIDERS",
@@ -44,11 +44,13 @@ def test_enterprise_safe_cloud_provider_still_refuses_query_text(
         assert_query_transmission_allowed("openai", local_endpoint=None)
 
 
-def test_declared_private_cloud_provider_accepts_query_text(
+def test_private_label_on_cloud_provider_refuses_query_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # A label alone never grants PRIVATE. Cloud query text stays refused.
     monkeypatch.setenv("HNYDAQD_PRIVATE_EMBEDDING_PROVIDERS", "bifrost")
-    assert_query_transmission_allowed("bifrost", local_endpoint=None)
+    with pytest.raises(ProviderRoutingError):
+        assert_query_transmission_allowed("bifrost", local_endpoint=None)
 
 
 # Local model server

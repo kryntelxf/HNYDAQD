@@ -20,15 +20,6 @@ from hnydaqd.providers.router import (
 )
 
 
-_LOCAL_LLM_PROVIDERS = frozenset(
-    {
-        "ollama",
-        "ollama_chat",
-        "lm_studio",
-    }
-)
-
-
 def _configured_csv(name: str) -> frozenset[str]:
     raw = os.environ.get(name, "")
 
@@ -39,32 +30,14 @@ def _configured_csv(name: str) -> frozenset[str]:
     )
 
 
-def _enterprise_safe_llm_providers() -> frozenset[str]:
-    return _configured_csv(
-        "HNYDAQD_ENTERPRISE_SAFE_LLM_PROVIDERS"
-    )
-
-
-def _private_llm_providers() -> frozenset[str]:
-    return _configured_csv(
-        "HNYDAQD_PRIVATE_LLM_PROVIDERS"
-    )
-
-
 def classify_onyx_llm_provider(provider: str) -> ProviderType:
-    """Map an Onyx LLM provider to an HNYDAQD trust class."""
+    """Map an Onyx LLM provider to an HNYDAQD trust class.
 
-    normalized = provider.strip().lower()
-
-    if normalized in _private_llm_providers():
-        return ProviderType.PRIVATE
-
-    if normalized in _LOCAL_LLM_PROVIDERS:
-        return ProviderType.PRIVATE
-
-    if normalized in _enterprise_safe_llm_providers():
-        return ProviderType.ENTERPRISE_SAFE
-
+    Every named LLM provider is EXTERNAL. A name, a built-in local name, or an
+    operator label never grants a higher class. No LLM endpoint is verified
+    as local yet, so none can be PRIVATE. Destination grants still apply to
+    indexing calls. Retrieval context stays at the EXTERNAL ceiling.
+    """
     return ProviderType.EXTERNAL
 
 
@@ -104,16 +77,10 @@ def classify_onyx_embedding_provider(
 
     normalized = provider.strip().lower()
 
-    private_providers = _configured_csv(
-        "HNYDAQD_PRIVATE_EMBEDDING_PROVIDERS"
-    )
-
+    # A named provider never becomes PRIVATE. Only a verified local endpoint can.
     enterprise_safe_providers = _configured_csv(
         "HNYDAQD_ENTERPRISE_SAFE_EMBEDDING_PROVIDERS"
     )
-
-    if normalized in private_providers:
-        return ProviderType.PRIVATE
 
     if normalized in enterprise_safe_providers:
         return ProviderType.ENTERPRISE_SAFE

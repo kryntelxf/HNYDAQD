@@ -1320,14 +1320,24 @@ class EmbeddingModel:
                 headers["X-Onyx-Request-ID"] = request_id
 
             def post() -> Response:
-                response = requests.post(
-                    endpoint,
-                    headers=headers,
-                    json=embed_request.model_dump(),
-                    timeout=(MODEL_SERVER_CONNECT_TIMEOUT, MODEL_SERVER_READ_TIMEOUT),
-                )
+                # No env proxies and no redirects: the payload goes only to the
+                # verified endpoint. A 3xx answer is an error, never a second hop.
+                with requests.Session() as session:
+                    session.trust_env = False
+                    response = session.post(
+                        endpoint,
+                        headers=headers,
+                        json=embed_request.model_dump(),
+                        timeout=(
+                            MODEL_SERVER_CONNECT_TIMEOUT,
+                            MODEL_SERVER_READ_TIMEOUT,
+                        ),
+                        allow_redirects=False,
+                    )
                 if response.status_code == 429:
                     raise ModelServerRateLimitError(response.text)
+                if 300 <= response.status_code < 400:
+                    raise ValueError("Model server redirect refused.")
                 return response
 
             response = policy.send(post)

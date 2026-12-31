@@ -124,11 +124,11 @@ def test_internal_document_is_processed_on_external_provider() -> None:
     assert chunks[0].doc_summary == "synthetic summary"
 
 
-# A provider the operator DECLARES private may receive RAW_SECRET.
-def test_raw_secret_is_processed_on_declared_private_provider(monkeypatch) -> None:
+# A label never lets RAW_SECRET reach a model. The refusal happens before the call.
+def test_raw_secret_label_refuses_before_any_llm_call(monkeypatch) -> None:
     monkeypatch.setenv("HNYDAQD_PRIVATE_LLM_PROVIDERS", "ollama")
     llm = CountingLLM("ollama")
     chunks = _chunks(_managed("RAW_SECRET"))
-    _document_summary(chunks, llm)
-    assert llm.calls == 1
-    assert chunks[0].doc_summary == "synthetic summary"
+    with pytest.raises(ProviderRoutingError):
+        _document_summary(chunks, llm)
+    assert llm.calls == 0

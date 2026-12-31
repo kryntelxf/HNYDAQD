@@ -134,12 +134,12 @@ def test_safe_provider_env_cannot_raise_unknown_identity(
     )
 
 
-def test_mcp_ceiling_still_follows_operator_configuration(monkeypatch) -> None:
-    # Existing MCP behavior: an operator may declare the MCP client enterprise-safe.
+def test_mcp_enterprise_safe_label_does_not_raise_ceiling(monkeypatch) -> None:
+    # A label alone never raises the MCP client ceiling.
     monkeypatch.setenv("HNYDAQD_ENTERPRISE_SAFE_LLM_PROVIDERS", MCP_CLIENT_PROVIDER)
     assert (
         effective_ceiling(UserRole.OWNER, client_providers("mcp"))
-        == ClassificationLevel.CONFIDENTIAL
+        == ClassificationLevel.INTERNAL
     )
 
 
@@ -207,10 +207,9 @@ def test_mcp_ceiling_is_not_fixed_by_this_change() -> None:
     assert "mcp_client" not in FIXED_CLIENT_CEILINGS
 
 
-def test_mcp_with_operator_elevation_keeps_existing_behavior(monkeypatch) -> None:
+def test_mcp_enterprise_safe_label_keeps_levels_at_internal(monkeypatch) -> None:
     monkeypatch.setenv("HNYDAQD_ENTERPRISE_SAFE_LLM_PROVIDERS", MCP_CLIENT_PROVIDER)
     assert _allowed_levels(UserRole.OWNER, client_providers("mcp")) == {
         "PUBLIC",
         "INTERNAL",
-        "CONFIDENTIAL",
     }

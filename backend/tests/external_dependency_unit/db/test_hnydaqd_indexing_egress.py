@@ -427,24 +427,23 @@ def test_document_above_grant_maximum_is_denied(db_session: Session) -> None:
         )
 
 
-# --- Private providers and compatibility -----------------------------------
+# --- Labels never grant PRIVATE -----------------------------------------------
 
 
 @pytest.mark.usefixtures("tenant_context")
-def test_private_provider_needs_no_grant_and_no_trust(db_session: Session) -> None:
+def test_private_label_is_refused_for_cloud_without_grant(db_session: Session) -> None:
+    # A label never makes a cloud provider PRIVATE. Protected data is refused.
     pair = _cc_pair(db_session)
     provider = _provider()
 
     with (
         patch.dict(os.environ, {_PRIVATE_ENV: provider}),
         bind_indexing_cc_pair(pair.id),
+        pytest.raises(ProviderRoutingError),
     ):
-        # Unbound-equivalent level RAW_SECRET fits the PRIVATE ceiling.
-        level = assert_indexing_embedding_allowed(
+        assert_indexing_embedding_allowed(
             [_doc("RAW_SECRET")], provider=provider, endpoint=None
         )
-
-    assert level is ClassificationLevel.RAW_SECRET
 
 
 @pytest.mark.usefixtures("tenant_context")
