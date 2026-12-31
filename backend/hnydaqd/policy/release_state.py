@@ -127,16 +127,19 @@ def history_readable(
 ) -> bool:
     """Decide whether a stored message may enter model history for its own session.
 
-    Outside a protected session, the predicate does not restrict. Inside one, a
-    message is readable only with a known class and RELEASED status. The reader
-    is the same session, so it has clearance.
+    HELD and DISCARDED deny in every session. Unknown values deny too. Outside a
+    protected session, other values, including NULL, stay readable as before.
+    Inside one, a message is readable only with a known class and RELEASED
+    status. The reader is the same session, so it has clearance.
     """
-    if not session_protected:
-        return True
     parsed = _parse_stored(protection_class, release_status)
     if parsed is None:
         return False
     klass, status = parsed
+    if status in (ReleaseStatus.HELD, ReleaseStatus.DISCARDED):
+        return False
+    if not session_protected:
+        return True
     return read_allowed(
         protected_context=True,
         protection_class=klass,
@@ -154,15 +157,17 @@ def external_destination_readable(
     """Decide whether content may leave HNYDAQD for an external destination.
 
     An external destination such as Slack has no clearance. Protected content
-    never goes there, even when RELEASED. Unprotected content keeps its current
-    behavior.
+    never goes there, even when RELEASED. HELD and DISCARDED deny in every
+    session. Other unprotected content keeps its current behavior.
     """
-    if not session_protected:
-        return True
     parsed = _parse_stored(protection_class, release_status)
     if parsed is None:
         return False
     klass, status = parsed
+    if status in (ReleaseStatus.HELD, ReleaseStatus.DISCARDED):
+        return False
+    if not session_protected:
+        return True
     return read_allowed(
         protected_context=True,
         protection_class=klass,

@@ -42,3 +42,4 @@ on a live Onyx stack.
 | Admin search gate prevents RAW_SECRET leak (B1) | PARTIAL | isolated: structural; in Onyx: `test_admin_search_gate.py` | Structural tests pass; behavioral tests require full Onyx CI |
 | Contextual RAG LLM egress gate (B2) | PARTIAL | isolated: structural; in Onyx: `test_contextual_rag_gate.py` | Structural tests pass; behavioral tests require full Onyx CI |
 | Step-up re-authentication for bulk access | NOT TESTED | none | Not implemented; needs a decision on the verification method |
+| HELD and DISCARDED never readable, whatever the session flag (SD-019) | PARTIAL | isolated: `test_legacy_release_state_enforcement.py`, `test_checkpoint_resume_gate.py` | Pure predicates only. `load_message_branch` and the resume gate in `run_store.py` were not executed (no `sqlalchemy`) |

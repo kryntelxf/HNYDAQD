@@ -148,6 +148,22 @@ Separate open issue (not fixed, cause not investigated):
   3. Dokumen yang ditolak pada B2 akan gagal dan dicoba ulang (fail-closed), yang bisa menambah antrean gagal jika deployment belum memakai provider private.
   4. Tes perilaku (behavioral tests) di `tests_onyx/` berjalan di CI dengan PostgreSQL dan Redis. Run `52101319857` dan `52104191893`: 78 passed, 19 skipped, 0 failed. Ini tidak berarti seluruh sistem Onyx sudah diuji secara live.
 
+## Legacy message release state (SD-019)
+
+- Legacy rows: `protected_context=False` comes from the migration default. Production code never
+  writes `False`. No historical signal proves a row is non-protected. The predicates treat these
+  rows as unprotected only for compatibility. They are not verified non-protected.
+- `NULL` release status in an unprotected session stays readable. This preserves Onyx history.
+  Pre-release-state data is not classified.
+- Legacy sessions skip the protected-session history check. The checks in SD-019 still apply to
+  `HELD` and `DISCARDED` content in those sessions.
+- Database paths (`load_message_branch`, `read_resume_protection__no_commit`, the resume gate in
+  `run_store.py`) were not executed here. The required `sqlalchemy` package is missing.
+- `continuation_readable` exists only in an uncommitted worktree change. It is not in HEAD.
+  The HEAD equivalent is `history_readable`.
+- `hnydaqd/policy/release_state.py` fails `ruff format --check` at HEAD, in `child_output_readable`.
+  This change does not reformat unrelated lines.
+
 ## What this means for acquisition
 
 A buyer receives a working, unit-tested security design with real integration

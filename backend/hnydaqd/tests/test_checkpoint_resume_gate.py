@@ -16,7 +16,7 @@ BACKEND = Path(__file__).resolve().parents[2]
 RUN_STORE = BACKEND / "onyx" / "chat" / "run_store.py"
 
 
-@pytest.mark.parametrize("status", ["HELD", "RELEASED"])
+@pytest.mark.parametrize("status", ["RELEASED"])
 def test_protected_session_with_readable_statuses_resumes(status: str) -> None:
     assert checkpoint_resume_allowed(
         session_protected=True, release_statuses=[status, status]

@@ -126,3 +126,26 @@ Status: PROVISIONAL. Supersedes the scope described in SD-017.
 - Required before that writer ships: an agreed lock order across the session row and the response row,
   deadlock review across all paths that lock them, and concurrency tests that fail without the lock.
 - Atomicity becomes an acceptance requirement when that writer is introduced.
+
+## SD-019: No session flag overrides HELD or DISCARDED (2026-12-31)
+
+Status: PROVISIONAL. Enforced by pure predicates. Database wiring not executed in this environment.
+
+- Invariant: no session protection flag overrides a message `HELD` or `DISCARDED` status. This applies
+  to protected and unprotected sessions, and to legacy rows.
+- Enforced on three paths:
+  - History and summary reads: `history_readable` (`hnydaqd/policy/release_state.py`), used by
+    `load_message_branch` and the summary lookup (`onyx/db/chat.py`).
+  - Checkpoint resume: `checkpoint_resume_allowed` (`hnydaqd/policy/checkpoint_resume_rules.py`).
+    Before this fix, `HELD` resumed in a protected session. That was a defect.
+  - External destinations: `external_destination_readable` (`hnydaqd/policy/release_state.py`).
+- Unknown status strings deny in every session.
+- Missing status (`NULL`) in an unprotected session stays readable. Pre-release-state rows hold
+  `NULL`. Denying them would break ordinary Onyx history. This does not promote `NULL` to `RELEASED`.
+  In a protected session, `NULL` still denies.
+- Legacy rows (`protected_context=False` from the migration default) are not treated as verified
+  non-protected. This change does not classify them. See KNOWN_LIMITATIONS.
+- Test change: `test_protected_session_with_readable_statuses_resumes` no longer lists `HELD` as a
+  resumable status. The old assertion contradicted this invariant. Owner review required.
+- Evidence: `hnydaqd/tests/test_legacy_release_state_enforcement.py`. Ten of its cases failed before
+  the fix and pass after it.
