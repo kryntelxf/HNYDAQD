@@ -308,11 +308,20 @@ and the trust-mutation lock protocol. This is not a claim about the whole produc
 - Upstream MCP unit tests (`backend/tests/unit/onyx/server/features/mcp/`) and external
   MCP tests (`backend/tests/external_dependency_unit/server/features/mcp/`) are not in
   any HNYDAQD workflow. A CI probe ran them on a temporary branch with the same tests.
-  The unit suite passed 367 tests in a CI probe. The external suite passed 48 of 49. Limitations:
-  - `test_mcp_user_group_deletion.py` cannot import `ee.onyx`, because this fork has no
-    `ee/onyx` package. It is not deleted or skipped.
-  - `test_omitted_mcp_grant_dimensions_are_preserved` needs EE group logic and fails.
-    It is not verified as an upstream failure.
+  In CI probe run `53056882595` (branch `hnydaqd/tmp-validate-f1363a7`, SHA `bbbec13`):
+  the upstream unit probe passed. The external probe passed 48 tests and failed 1.
+  Limitations:
+  - `test_mcp_user_group_deletion.py` cannot be imported. It imports `ee.onyx`. The
+    checkout has `backend/ee/` with only `__init__.py`. The probe excludes this file with
+    `--ignore`. It is not deleted or skipped.
+  - `test_omitted_mcp_grant_dimensions_are_preserved` fails. It expects the EE override
+    of `make_mcp_server_private` to remove user and group rows. This checkout has no EE
+    override, so the MIT stub runs and changes nothing. The failure is not verified as an
+    upstream failure. It is not verified as an HNYDAQD security defect either.
+  - Main workflow run `53056872473` (SHA `f1363a7`) does not run the external MCP suite.
+- Strict typing: the upstream `mypy-check` job runs `ty check`, not mypy. This run did not
+  execute `ty`. The `ty` binary is not installed, and runtime dependencies are missing.
+  Network access is off, so nothing was installed. Strict typing is not verified.
 - Upstream unit tests use a test double for the grant lookup (`conftest.py`, `_grants.py`).
   The double is default-deny and test-only. The gate code runs. Denials are proven in the
   PostgreSQL suites, not in these tests.
