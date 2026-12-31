@@ -32,4 +32,12 @@ def test_upstream_mcp_unit_suite(pytestconfig: pytest.Config) -> None:
 
 def test_upstream_mcp_external_suite(pytestconfig: pytest.Config) -> None:
     # Informational: needs running services. Output is printed, not asserted.
-    _run(pytestconfig, ["tests/external_dependency_unit/server/features/mcp"], "external")
+    # ee/onyx is absent in this fork, so this module cannot import. Reported as a limitation.
+    _run(
+        pytestconfig,
+        [
+            "tests/external_dependency_unit/server/features/mcp",
+            "--ignore=tests/external_dependency_unit/server/features/mcp/test_mcp_user_group_deletion.py",
+        ],
+        "external",
+    )
