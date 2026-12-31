@@ -308,7 +308,7 @@ and the trust-mutation lock protocol. This is not a claim about the whole produc
 - Upstream MCP unit tests (`backend/tests/unit/onyx/server/features/mcp/`) and external
   MCP tests (`backend/tests/external_dependency_unit/server/features/mcp/`) are not in
   any HNYDAQD workflow. A CI probe ran them on a temporary branch with the same tests.
-  The unit suite passed (366). The external suite passed 48 of 49. Limitations:
+  The unit suite passed 367 tests in a CI probe. The external suite passed 48 of 49. Limitations:
   - `test_mcp_user_group_deletion.py` cannot import `ee.onyx`, because this fork has no
     `ee/onyx` package. It is not deleted or skipped.
   - `test_omitted_mcp_grant_dimensions_are_preserved` needs EE group logic and fails.
