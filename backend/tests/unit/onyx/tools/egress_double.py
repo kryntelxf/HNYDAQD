@@ -22,6 +22,9 @@ DOUBLE_GUARD = ToolEgressGuard(
     destinations=(None,),
 )
 
+_CREDENTIAL_RECHECK_TARGET = (
+    "onyx.tools.tool_implementations.mcp.mcp_tool.recheck_credential_egress"
+)
 _RECHECK_TARGETS = (
     "onyx.tools.tool_implementations.custom.custom_tool.recheck_tool_egress",
     "onyx.tools.tool_implementations.mcp.mcp_tool.recheck_tool_egress",
@@ -34,7 +37,17 @@ _RECHECK_TARGETS = (
 class EgressDouble:
     def __init__(self) -> None:
         self.allowed = True
+        self.credential_allowed = True
         self.checks = 0
+        self.credential_checks = 0
+        self.credential_targets: list[tuple[str | None, str]] = []
+
+    def recheck_credential(self, *, server_url: str | None, tool_label: str) -> None:
+        """Credential grant double. It records the check and never reads grants."""
+        self.credential_checks += 1
+        self.credential_targets.append((server_url, tool_label))
+        if not self.credential_allowed:
+            raise ToolEgressDenied("test double denies credentials")
 
     def recheck(self, guard: ToolEgressGuard | None) -> None:
         self.checks += 1
@@ -52,4 +65,10 @@ def tool_egress() -> Iterator[EgressDouble]:
     with ExitStack() as stack:
         for target in _RECHECK_TARGETS:
             stack.enter_context(patch(target, side_effect=double.recheck))
+        stack.enter_context(
+            patch(
+                _CREDENTIAL_RECHECK_TARGET,
+                side_effect=double.recheck_credential,
+            )
+        )
         yield double
