@@ -49,9 +49,12 @@ redirect target. It does not prove the network is safe.
 - LLM providers are EXTERNAL, including `ollama`, `ollama_chat`, and `lm_studio`.
   Their ceiling is INTERNAL. RAW_SECRET and CONFIDENTIAL context no longer reach
   them, even for owners.
-- External tools (web search, MCP, custom) are no longer removed from turns on
-  these providers. This matches other EXTERNAL providers, whose ceiling is
-  already INTERNAL.
+- External tools (web search, MCP, custom OpenAPI, image generation) stay in a
+  turn only with an active destination grant of purpose `tool` for each of their
+  destinations. Provider names and labels grant nothing. Web fetch and the Onyx
+  web crawler have no fixed destination, so they stay off. This release has no
+  admin API or UI for `tool` grants. An operator creates them through the
+  destination authorization service.
 - `HNYDAQD_ENTERPRISE_SAFE_LLM_PROVIDERS` no longer raises the LLM ceiling to
   CONFIDENTIAL. Retrieval has no destination-grant check, so a label cannot
   carry that ceiling safely.

@@ -115,13 +115,15 @@ def test_unknown_provider_is_external_and_blocks_raw_secret() -> None:
     assert llm.calls == 0
 
 
-# INTERNAL follows provider policy: allowed on an external provider.
-def test_internal_document_is_processed_on_external_provider() -> None:
+# Without a connector binding, the level is unknown, so the document is RAW_SECRET.
+# An INTERNAL label cannot lift that. It is refused before any LLM request.
+def test_internal_document_without_binding_is_refused_on_external_provider() -> None:
     llm = CountingLLM("openai")
     chunks = _chunks(_managed("INTERNAL"))
-    _document_summary(chunks, llm)
-    assert llm.calls == 1
-    assert chunks[0].doc_summary == "synthetic summary"
+    with pytest.raises(ProviderRoutingError):
+        _document_summary(chunks, llm)
+    assert llm.calls == 0
+    assert chunks[0].doc_summary is None
 
 
 # A label never lets RAW_SECRET reach a model. The refusal happens before the call.

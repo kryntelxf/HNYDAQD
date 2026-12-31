@@ -38,6 +38,8 @@ _RANK: dict[ClassificationLevel, int] = {
 class DestinationPurpose(str, Enum):
     EMBEDDING = "embedding"
     GENERATION = "generation"
+    # External tool transmission. A grant for another purpose never covers it.
+    TOOL = "tool"
 
 
 # Sensitive permissions. They are never copied from group grants into the user

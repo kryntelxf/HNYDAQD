@@ -112,7 +112,8 @@ with `--echo --log /tmp/llm_phase3.jsonl`. A label must not grant PRIVATE.
 ## 8. Phase 4: tools and files (optional)
 
 - With the private declaration still set, external tools (web search, MCP,
-  custom) should be absent from the tool list.
+  custom) should be absent from the tool list unless a `tool` grant exists for
+  their destination.
 - Attach a file in chat on the external-model setup (undeclared provider):
   expected rejection naming the classification.
 

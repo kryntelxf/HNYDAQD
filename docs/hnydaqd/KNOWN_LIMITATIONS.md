@@ -134,8 +134,12 @@ Separate open issue (not fixed, cause not investigated):
   RAW_SECRET, so an unmanaged Onyx corpus is hidden from the model by default.
 - User/project files default to CONFIDENTIAL, so turns with files are rejected on
   external providers until the operator changes the classification or provider.
-- On private or enterprise-safe models, external tools are removed unless the
-  operator acknowledges the risk.
+- External tools need an active `tool` destination grant. The former operator
+  acknowledgement, `HNYDAQD_ALLOW_EXTERNAL_TOOLS_ON_PRIVATE_LLM`, no longer has
+  effect. Grants have no expiry. A revoked grant stops a tool from the next turn,
+  because tools are built per turn. Web fetch and the Onyx web crawler have no fixed
+  destination, so they are refused. No admin route creates `tool` grants yet. The
+  PostgreSQL tests for these grants have not run in this sprint.
 - Use `HNYDAQD_RETRIEVAL_GATE=audit` to observe impact before enforcing.
 
 ## Remediasi dan Risiko Terbuka (B1 & B2)

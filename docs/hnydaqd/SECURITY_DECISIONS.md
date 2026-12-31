@@ -35,8 +35,10 @@ Re-reading counted material is free; enumerating new sensitive documents or
 chunks is budgeted per user and window. Over budget means dropped, not 500.
 
 ## SD-008: Tools are an egress channel
-If a model may hold more than INTERNAL, external tools are removed from the
-turn (blunt by design) unless the operator accepts the risk.
+Each external tool needs an active destination grant of purpose `tool` for its
+destination. A grant covers only the turn level up to INTERNAL. Provider names,
+labels, and the acknowledgement variable grant nothing. A missing destination,
+a refused check, or a failed audit write removes the tool.
 
 ## SD-009: Fail closed, with an explicit rollout valve
 `HNYDAQD_RETRIEVAL_GATE=audit` logs without blocking; `off` must be set

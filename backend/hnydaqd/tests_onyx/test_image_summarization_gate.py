@@ -79,11 +79,15 @@ def test_unmanaged_image_is_treated_as_raw_secret(vision) -> None:
     assert counter["calls"] == 0
 
 
-def test_internal_image_follows_provider_policy_and_is_summarized(vision) -> None:
+def test_internal_image_without_binding_is_refused_before_summarization(
+    vision,
+) -> None:
+    # Without a connector binding, the image is RAW_SECRET. An INTERNAL label cannot
+    # lift that, so no vision request is made.
     ip, counter = vision
-    out = ip._process_image_sections([_document(_managed("INTERNAL"))], _llm("openai"))
-    assert counter["calls"] == 1
-    assert out[0].processed_sections[0].text == "synthetic image summary"
+    with pytest.raises(ProviderRoutingError):
+        ip._process_image_sections([_document(_managed("INTERNAL"))], _llm("openai"))
+    assert counter["calls"] == 0
 
 
 def test_raw_secret_image_label_refuses_before_summarization(vision, monkeypatch) -> None:

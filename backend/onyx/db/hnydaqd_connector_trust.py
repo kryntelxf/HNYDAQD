@@ -39,6 +39,12 @@ from hnydaqd.policy.connector_trust import (
     is_within,
     parse_level,
 )
+from hnydaqd.policy.tool_destination import (
+    MAX_ENDPOINT_LENGTH,
+    MAX_PROVIDER_LENGTH,
+    TOOL_PROVIDER_CLEARANCE,
+    ToolDestination,
+)
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
@@ -63,8 +69,8 @@ logger = logging.getLogger(__name__)
 
 EMERGENCY_RECOVERY_SHA256_ENV = "HNYDAQD_EMERGENCY_RECOVERY_SHA256"
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
-_MAX_PROVIDER_LENGTH = 64
-_MAX_ENDPOINT_LENGTH = 512
+_MAX_PROVIDER_LENGTH = MAX_PROVIDER_LENGTH
+_MAX_ENDPOINT_LENGTH = MAX_ENDPOINT_LENGTH
 _ASSIGNMENT_TABLE = "hnydaqd_permission_assignment"
 _TRUST_TABLE = "hnydaqd_connector_trust"
 _DESTINATION_TABLE = "hnydaqd_destination_authorization"
@@ -907,3 +913,64 @@ def is_destination_permitted(
         grant=grant,
         provider_clearance=provider_clearance,
     )
+
+
+def check_tool_destination(
+    db_session: Session,
+    *,
+    level: str,
+    destination: ToolDestination | None,
+    tool_label: str,
+) -> bool:
+    """Return True only with an active TOOL grant for this destination and level.
+
+    Each decision is audited in its own transaction, accepted or refused. A missing
+    destination is refused. An audit failure raises, and the caller denies the tool.
+    """
+    tenant_id = get_current_tenant_id()
+    if destination is None:
+        _record_audit_event(
+            actor_id=None,
+            actor_kind="system",
+            operation="tool_destination.refused_no_identity",
+            target_table=_DESTINATION_TABLE,
+            target_id=tool_label[:64],
+            detail={
+                "tenant_id": tenant_id,
+                "tool": tool_label,
+                "level": level,
+                "purpose": DestinationPurpose.TOOL.value,
+            },
+        )
+        return False
+    allowed = is_destination_permitted(
+        db_session,
+        level=level,
+        request=DestinationRequest(
+            tenant_id=tenant_id,
+            provider=destination.provider,
+            endpoint=destination.endpoint,
+            purpose=DestinationPurpose.TOOL,
+        ),
+        provider_clearance=TOOL_PROVIDER_CLEARANCE.value,
+    )
+    _record_audit_event(
+        actor_id=None,
+        actor_kind="system",
+        operation=(
+            "tool_destination.accepted" if allowed else "tool_destination.refused"
+        ),
+        target_table=_DESTINATION_TABLE,
+        target_id=destination.provider[:64],
+        detail={
+            "tenant_id": tenant_id,
+            "tool": tool_label,
+            "provider": destination.provider,
+            "endpoint_sha256": hashlib.sha256(
+                destination.endpoint.encode("utf-8")
+            ).hexdigest(),
+            "level": level,
+            "purpose": DestinationPurpose.TOOL.value,
+        },
+    )
+    return allowed
