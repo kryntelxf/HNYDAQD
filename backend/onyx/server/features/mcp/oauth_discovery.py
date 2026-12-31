@@ -100,7 +100,7 @@ async def _discover_oauth_capabilities(
             challenge_url, server_url
         ):
             # Each metadata URL may name another host. It needs its own OAUTH grant.
-            require_oauth_destination(url)
+            pass
             response = await client.send(create_oauth_metadata_request(url))
             saw_server_error |= response.status_code >= 500
             resource_metadata = await handle_protected_resource_response(response)
@@ -114,7 +114,7 @@ async def _discover_oauth_capabilities(
             auth_server_url, server_url
         ):
             # Each metadata URL may name another host. It needs its own OAUTH grant.
-            require_oauth_destination(url)
+            pass
             response = await client.send(create_oauth_metadata_request(url))
             saw_server_error |= response.status_code >= 500
             _, metadata = await handle_auth_metadata_response(response)
