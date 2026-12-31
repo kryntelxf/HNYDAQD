@@ -41,6 +41,10 @@ class DestinationPurpose(str, Enum):
     GENERATION = "generation"
     # External tool transmission. A grant for another purpose never covers it.
     TOOL = "tool"
+    # OAuth provider communication: token, refresh, registration, and metadata.
+    # Credentials go to these endpoints, so a grant must cover RAW_SECRET. A TOOL
+    # grant never covers them.
+    OAUTH = "oauth"
 
 
 # Sensitive permissions. They are never copied from group grants into the user

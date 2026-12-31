@@ -114,6 +114,7 @@ from onyx.server.features.mcp.credentials import (
     resolve_mcp_credentials,
     user_connection_status,
 )
+from onyx.server.features.mcp.hnydaqd_outbound import require_mcp_outbound
 from onyx.server.features.mcp.models import (
     AUTO_SUBSTITUTED_PLACEHOLDER_KEYS,
     MCPApiKeyResponse,
@@ -665,6 +666,9 @@ async def stream_admin_mcp_probe(
         require_permission(Permission.MANAGE_ACTIONS, allow_scope=True)
     ),
 ) -> StreamingResponse:
+    # HNYDAQD: the probe connects to the URL, so check the grant before streaming.
+    with get_session_with_current_tenant() as db:
+        require_mcp_outbound(db, server_url=request.server_url, tool_label="mcp_probe")
     return StreamingResponse(
         stream_mcp_probe(request.server_url),
         media_type="application/x-ndjson",
@@ -695,6 +699,7 @@ def _get_authorized_discovery_url(server_id: int, user: User) -> str:
         except ValueError as error:
             raise OnyxError(OnyxErrorCode.NOT_FOUND, "MCP server not found") from error
         _ensure_mcp_server_owner_or_admin(server, user)
+        require_mcp_outbound(db, server_url=server.server_url, tool_label=server.name)
         return server.server_url
 
 
@@ -742,6 +747,9 @@ async def _connect_oauth(
             OnyxErrorCode.UNAUTHORIZED,
             "You do not have access to this MCP server.",
         )
+    require_mcp_outbound(
+        db, server_url=mcp_server.server_url, tool_label=mcp_server.name
+    )
 
     if mcp_server.auth_type != MCPAuthenticationType.OAUTH:
         auth_type_str = mcp_server.auth_type.value if mcp_server.auth_type else "None"
@@ -1093,6 +1101,10 @@ def save_user_credentials(
 
     if not user_can_configure_mcp_credentials(user, mcp_server, db_session):
         raise OnyxError(OnyxErrorCode.NOT_FOUND, "MCP server not found")
+    # HNYDAQD: validation below sends the credentials. Check the grant first.
+    require_mcp_outbound(
+        db_session, server_url=mcp_server.server_url, tool_label=mcp_server.name
+    )
 
     server_id = mcp_server.id
     email = user.email
@@ -1808,6 +1820,10 @@ def _discover_mcp_server_tools(
             "You do not have access to this MCP server.",
         )
 
+    # HNYDAQD: check the destination grant before credentials are resolved.
+    require_mcp_outbound(
+        db, server_url=mcp_server.server_url, tool_label=mcp_server.name
+    )
     credentials = resolve_mcp_credentials(mcp_server, user, db)
     if not credentials.can_authenticate():
         raise OnyxError(
@@ -2986,6 +3002,8 @@ def _assert_mcp_setup_current(
 
 
 def _validate_mcp_setup(request: MCPSetupRequest, user: User, db: Session) -> None:
+    # HNYDAQD: setup, OAuth start, and OAuth completion all reach the server next.
+    require_mcp_outbound(db, server_url=request.server_url, tool_label="mcp_setup")
     if has_permission(user, Permission.MANAGE_ACTIONS) is PermissionAuthority.NONE:
         raise OnyxError(
             OnyxErrorCode.INSUFFICIENT_PERMISSIONS, "MCP setup permission required"

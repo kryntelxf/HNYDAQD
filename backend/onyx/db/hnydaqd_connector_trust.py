@@ -43,8 +43,11 @@ from hnydaqd.policy.connector_trust import (
 from hnydaqd.policy.tool_destination import (
     MAX_ENDPOINT_LENGTH,
     MAX_PROVIDER_LENGTH,
+    OAUTH_CREDENTIAL_LEVEL,
+    OAUTH_PROVIDER,
     TOOL_PROVIDER_CLEARANCE,
     ToolDestination,
+    make_tool_destination,
 )
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -1019,6 +1022,62 @@ def check_tool_destination(
             ).hexdigest(),
             "level": level,
             "purpose": DestinationPurpose.TOOL.value,
+        },
+    )
+    return allowed
+
+
+def check_oauth_destination(db_session: Session, *, endpoint_url: str) -> bool:
+    """Return True only with an active OAUTH grant for this endpoint at RAW_SECRET.
+
+    Credentials travel to OAuth endpoints, so a TOOL grant never covers them.
+    The grant's own max level is the clearance. Each decision is audited in its
+    own transaction. An audit failure raises, and the caller denies the request.
+    """
+    tenant_id = get_current_tenant_id()
+    destination = make_tool_destination(OAUTH_PROVIDER, endpoint_url)
+    level = OAUTH_CREDENTIAL_LEVEL.value
+    if destination is None:
+        _record_audit_event(
+            actor_id=None,
+            actor_kind="system",
+            operation="oauth_destination.refused_no_identity",
+            target_table=_DESTINATION_TABLE,
+            target_id=OAUTH_PROVIDER,
+            detail={
+                "tenant_id": tenant_id,
+                "level": level,
+                "purpose": DestinationPurpose.OAUTH.value,
+            },
+        )
+        return False
+    allowed = is_destination_permitted(
+        db_session,
+        level=level,
+        request=DestinationRequest(
+            tenant_id=tenant_id,
+            provider=destination.provider,
+            endpoint=destination.endpoint,
+            purpose=DestinationPurpose.OAUTH,
+        ),
+        provider_clearance=OAUTH_CREDENTIAL_LEVEL.value,
+    )
+    _record_audit_event(
+        actor_id=None,
+        actor_kind="system",
+        operation=(
+            "oauth_destination.accepted" if allowed else "oauth_destination.refused"
+        ),
+        target_table=_DESTINATION_TABLE,
+        target_id=destination.provider[:64],
+        detail={
+            "tenant_id": tenant_id,
+            "provider": destination.provider,
+            "endpoint_sha256": hashlib.sha256(
+                destination.endpoint.encode("utf-8")
+            ).hexdigest(),
+            "level": level,
+            "purpose": DestinationPurpose.OAUTH.value,
         },
     )
     return allowed

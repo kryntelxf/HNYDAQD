@@ -37,6 +37,10 @@ from shared_configs.contextvars import CURRENT_TENANT_ID_CONTEXTVAR
 RECHECK_SESSION = "onyx.tools.hnydaqd_egress_guard.get_session_with_current_tenant"
 AUDIT_SESSION = "onyx.db.hnydaqd_connector_trust.get_session_with_tenant"
 SANDBOX_SESSION = "onyx.sandbox_proxy.resolvers.mcp_server.get_session_with_tenant"
+OUTBOUND_SESSION = (
+    "onyx.server.features.mcp.hnydaqd_outbound.get_session_with_current_tenant"
+)
+MCP_API_SESSION = "onyx.server.features.mcp.api.get_session_with_current_tenant"
 
 
 def open_migrated_session() -> Session:
@@ -75,6 +79,8 @@ def same_session(db: Session) -> Iterator[None]:
         patch(RECHECK_SESSION, side_effect=_yield_db),
         patch(AUDIT_SESSION, side_effect=_yield_db),
         patch(SANDBOX_SESSION, side_effect=_yield_db),
+        patch(OUTBOUND_SESSION, side_effect=_yield_db),
+        patch(MCP_API_SESSION, side_effect=_yield_db),
     ):
         yield
 
@@ -129,6 +135,29 @@ def revoke(db: Session, manager: User, provider: str, endpoint: str) -> None:
         endpoint=endpoint,
         purpose=DestinationPurpose.TOOL,
         reason="pg test revoke",
+    )
+    db.commit()
+
+
+def grant_for(
+    db: Session,
+    manager: User,
+    *,
+    provider: str,
+    endpoint: str,
+    purpose: DestinationPurpose,
+    max_level: str,
+) -> None:
+    """Create an active grant for any purpose and level. Expiry is 30 days."""
+    set_destination_authorization__no_commit(
+        db,
+        actor=manager,
+        provider=provider,
+        endpoint=endpoint,
+        purpose=purpose,
+        max_level=max_level,
+        reason="pg test grant",
+        expires_at=datetime.now(timezone.utc) + timedelta(days=30),
     )
     db.commit()
 

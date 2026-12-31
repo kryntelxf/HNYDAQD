@@ -25,6 +25,10 @@ WEB_SEARCH_PROVIDER_PREFIX = "web_search:"
 WEB_CONTENT_PROVIDER_PREFIX = "web_content:"
 # Built-in providers with a fixed host and no configured base URL.
 BUILTIN_ENDPOINT_PREFIX = "builtin:"
+# OAuth token, refresh, registration, and metadata endpoints. Credentials are sent
+# there, so the grant must cover RAW_SECRET. The grant itself is the clearance.
+OAUTH_PROVIDER = "oauth"
+OAUTH_CREDENTIAL_LEVEL = ClassificationLevel.RAW_SECRET
 
 
 @dataclass(frozen=True)

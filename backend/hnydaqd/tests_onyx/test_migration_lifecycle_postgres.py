@@ -1,11 +1,16 @@
-"""PostgreSQL migration lifecycle for the destination grant expiry revision.
+"""PostgreSQL migration lifecycle for the destination grant revisions.
 
 Runs in its own database, created for this test. The CI database is never changed.
 The test runs alembic as a subprocess, because the revisions read their connection
 from the environment. It asserts the revision and the data after each step.
 
-Chain: upgrade head -> downgrade refused while an active grant exists -> revoke ->
-downgrade -> upgrade head. Audit rows must survive every step.
+Chain, with no grant row deleted:
+  1. upgrade head
+  2. downgrade the OAuth purpose revision with only a TOOL grant present: allowed
+  3. downgrade the expiry revision with an active TOOL grant: refused
+  4. upgrade head again
+  5. downgrade with an active OAuth grant present: refused, nothing changes
+Audit rows and grant rows must survive every step.
 """
 
 import os
@@ -19,8 +24,9 @@ from sqlalchemy import create_engine, text
 from onyx.db.engine.sql_engine import build_connection_string
 
 BACKEND = Path(__file__).resolve().parents[2]
-HEAD = "d6a2e9b04f15"
-PREVIOUS = "e8b3c1a04d27"
+HEAD = "f7a1c3d95e28"
+BEFORE_OAUTH = "d6a2e9b04f15"
+BEFORE_EXPIRY = "e8b3c1a04d27"
 TIMEOUT_S = 900
 
 
@@ -64,7 +70,14 @@ def migration_db() -> str:
         admin.dispose()
 
 
-def test_upgrade_downgrade_upgrade_keeps_grants_and_audit(migration_db: str) -> None:
+def _count(engine, sql: str) -> int:
+    with engine.connect() as conn:
+        return conn.execute(text(sql)).scalar_one()
+
+
+def test_downgrades_are_refused_while_grants_exist_and_data_survives(
+    migration_db: str,
+) -> None:
     up = _alembic(migration_db, "upgrade", "head")
     assert up.returncode == 0, up.stderr
     assert _current(migration_db) == HEAD
@@ -88,68 +101,76 @@ def test_upgrade_downgrade_upgrade_keeps_grants_and_audit(migration_db: str) -> 
                     "VALUES (now(), 'system', 'migration.test', 'x', 'x', '{}')"
                 )
             )
-        with engine.connect() as conn:
-            audit_before = conn.execute(
-                text("SELECT count(*) FROM hnydaqd_trust_audit")
-            ).scalar_one()
+        audit_before = _count(engine, "SELECT count(*) FROM hnydaqd_trust_audit")
 
-        # An active grant must block the downgrade, and nothing may change.
-        refused = _alembic(migration_db, "downgrade", "-1")
-        assert refused.returncode != 0
-        assert "Refusing to drop destination grant expiry" in (
-            refused.stderr + refused.stdout
+        # 2. Only a TOOL grant exists, so the OAuth purpose revision may drop.
+        down_oauth = _alembic(migration_db, "downgrade", "-1")
+        assert down_oauth.returncode == 0, down_oauth.stderr
+        assert _current(migration_db) == BEFORE_OAUTH
+        assert (
+            _count(engine, "SELECT count(*) FROM hnydaqd_trust_audit") == audit_before
         )
-        assert _current(migration_db) == HEAD
-        with engine.connect() as conn:
-            expiry = conn.execute(
-                text(
-                    "SELECT expires_at FROM hnydaqd_destination_authorization "
-                    "WHERE tenant_id = 't1'"
-                )
-            ).scalar_one()
-        assert expiry is not None
-
-        # Revoke the grant, then the downgrade may run.
-        with engine.begin() as conn:
-            conn.execute(
-                text(
-                    "UPDATE hnydaqd_destination_authorization SET revoked_at = now() "
-                    "WHERE tenant_id = 't1'"
-                )
+        assert (
+            _count(
+                engine,
+                "SELECT count(*) FROM hnydaqd_destination_authorization "
+                "WHERE tenant_id = 't1' AND expires_at IS NOT NULL",
             )
-        down = _alembic(migration_db, "downgrade", "-1")
-        assert down.returncode == 0, down.stderr
-        assert _current(migration_db) == PREVIOUS
-        with engine.connect() as conn:
-            column = conn.execute(
-                text(
-                    "SELECT count(*) FROM information_schema.columns "
-                    "WHERE table_name = 'hnydaqd_destination_authorization' "
-                    "AND column_name = 'expires_at'"
-                )
-            ).scalar_one()
-            audit_after_down = conn.execute(
-                text("SELECT count(*) FROM hnydaqd_trust_audit")
-            ).scalar_one()
-        assert column == 0
-        assert audit_after_down == audit_before
+            == 1
+        )
 
+        # 3. An active TOOL grant blocks the expiry revision.
+        refused_expiry = _alembic(migration_db, "downgrade", "-1")
+        assert refused_expiry.returncode != 0
+        assert "Refusing to drop destination grant expiry" in (
+            refused_expiry.stderr + refused_expiry.stdout
+        )
+        assert _current(migration_db) == BEFORE_OAUTH
+
+        # 4. Upgrade again. The grant and the audit history are unchanged.
         up_again = _alembic(migration_db, "upgrade", "head")
         assert up_again.returncode == 0, up_again.stderr
         assert _current(migration_db) == HEAD
-        with engine.connect() as conn:
-            kept = conn.execute(
+        assert (
+            _count(engine, "SELECT count(*) FROM hnydaqd_trust_audit") == audit_before
+        )
+
+        # 5. An OAuth grant blocks the OAuth purpose revision, even when revoked.
+        with engine.begin() as conn:
+            conn.execute(
                 text(
-                    "SELECT count(*), count(revoked_at), count(expires_at) "
-                    "FROM hnydaqd_destination_authorization WHERE tenant_id = 't1'"
+                    "INSERT INTO hnydaqd_destination_authorization "
+                    "(tenant_id, provider, endpoint, purpose, max_level, reason, "
+                    "created_by, created_at, expires_at) VALUES "
+                    "('t1', 'oauth', 'https://auth.example.test/token', 'oauth', "
+                    "'RAW_SECRET', 'migration test', gen_random_uuid(), now(), "
+                    "now() + interval '30 days')"
                 )
-            ).one()
-            audit_final = conn.execute(
-                text("SELECT count(*) FROM hnydaqd_trust_audit")
-            ).scalar_one()
-        # The grant row survives. Its expiry was dropped by the downgrade and is now
-        # NULL, so the runtime refuses it until it is granted again.
-        assert kept == (1, 1, 0)
-        assert audit_final == audit_before
+            )
+        refused_oauth = _alembic(migration_db, "downgrade", "-1")
+        assert refused_oauth.returncode != 0
+        assert "Remove OAuth destination grants before downgrade" in (
+            refused_oauth.stderr + refused_oauth.stdout
+        )
+        assert _current(migration_db) == HEAD
+        assert (
+            _count(
+                engine,
+                "SELECT count(*) FROM hnydaqd_destination_authorization "
+                "WHERE purpose = 'oauth'",
+            )
+            == 1
+        )
+        assert (
+            _count(engine, "SELECT count(*) FROM hnydaqd_trust_audit") == audit_before
+        )
+        assert (
+            _count(
+                engine,
+                "SELECT count(*) FROM hnydaqd_destination_authorization "
+                "WHERE purpose = 'tool'",
+            )
+            == 1
+        )
     finally:
         engine.dispose()

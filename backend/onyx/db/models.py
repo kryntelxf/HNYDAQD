@@ -8961,7 +8961,7 @@ class HnydaqdDestinationAuthorization(Base):
             name="ck_hnydaqd_destination_auth_level",
         ),
         CheckConstraint(
-            "purpose IN ('embedding','generation','tool')",
+            "purpose IN ('embedding','generation','tool','oauth')",
             name="ck_hnydaqd_destination_auth_purpose",
         ),
         Index(
