@@ -39,6 +39,7 @@ from onyx.sandbox_proxy.resolvers.mcp_server import MCPServerResolver
 from onyx.server.features.mcp.credentials import ResolvedMCPCredentials
 from onyx.tools.models import PersonaToolConfiguration, ToolConfiguration, ToolContext
 from onyx.tools.tool_constructor import construct_tools
+from onyx.tools.tool_implementations.mcp.mcp_tool import MCPTool
 from onyx.tools.tool_implementations.search.search_tool import PersonaSearchInfo
 
 pytestmark = pytest.mark.usefixtures("same_session", "tenant")
@@ -145,6 +146,16 @@ def _run(tool: Any) -> Any:
     )
 
 
+def _mcp_tools(tools: dict[int, list[Any]]) -> list[Any]:
+    """MCP tool instances only. Built-in tools such as search may still be present."""
+    return [
+        tool
+        for entries in tools.values()
+        for tool in entries
+        if isinstance(tool, MCPTool)
+    ]
+
+
 def _member(db: Session) -> User:
     member = make_user(f"member-{uuid4().hex[:8]}@example.com")
     db.add(member)
@@ -174,7 +185,7 @@ def test_refused_grant_never_reaches_credentials(db: Session, case: str) -> None
 
     tools, resolve = _construct(db, server, member)
 
-    assert tools == {}
+    assert _mcp_tools(tools) == []
     resolve.assert_not_called()
 
 
@@ -190,7 +201,7 @@ def test_audit_failure_prevents_credentials(db: Session) -> None:
     ):
         tools, resolve = _construct(db, _server(url), member)
 
-    assert tools == {}
+    assert _mcp_tools(tools) == []
     resolve.assert_not_called()
 
 
