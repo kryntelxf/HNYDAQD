@@ -449,4 +449,5 @@ def test_redirect_from_metadata_stops_discovery_without_requesting_target(
         oauth_discovery.discover_oauth_capabilities("https://mcp.example/mcp")
     )
     assert result.status == "unreachable"
-    assert requests == ["https://mcp.example/metadata"]
+    # The MCP URL is fetched first. The redirect from metadata stops discovery.
+    assert requests == ["https://mcp.example/mcp", "https://mcp.example/metadata"]
