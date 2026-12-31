@@ -73,9 +73,11 @@ class CountingLLM:
             model_provider=provider, api_base=api_base, max_input_tokens=100000
         )
         self.calls = 0
+        self.seen: list[tuple[object, object]] = []
 
-    def invoke(self, _request: object, _context: object = None) -> SimpleNamespace:
+    def invoke(self, request: object, context: object = None) -> SimpleNamespace:
         self.calls += 1
+        self.seen.append((request, context))
         return SimpleNamespace(text="synthetic summary")
 
 
