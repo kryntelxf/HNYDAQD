@@ -137,7 +137,7 @@ def test_active_oauth_grant_at_raw_secret_is_accepted_and_audited(db: Session) -
 def test_refused_oauth_grant_states_deny(db: Session, case: str) -> None:
     manager = _manager(db)
     url = _token_url()
-    if case != "missing":
+    if case in ("revoked", "expired"):
         grant_for(
             db,
             manager,

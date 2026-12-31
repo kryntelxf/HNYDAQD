@@ -17,7 +17,8 @@ from unittest.mock import patch
 import pytest
 from sqlalchemy.orm import Session
 
-from hnydaqd.policy.connector_trust import DestinationPurpose
+from hnydaqd.config import ClassificationLevel
+from hnydaqd.policy.connector_trust import SOURCE_TRUST_CEILINGS, DestinationPurpose
 from hnydaqd.policy.metadata import (
     HNYDAQD_CLASSIFICATION_METADATA_KEY as CLS,
 )
@@ -49,6 +50,18 @@ from onyx.indexing.hnydaqd_egress import bind_indexing_cc_pair
 from onyx.indexing.indexing_pipeline import add_document_summaries
 
 pytestmark = pytest.mark.usefixtures("tenant", "same_session", "egress_session")
+
+
+@pytest.fixture(autouse=True)
+def _file_source_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Server-side ceiling for the file source, set the way code review sets it.
+
+    Trust still needs a real record, a real binding, and a real grant.
+    """
+    monkeypatch.setitem(
+        SOURCE_TRUST_CEILINGS, DocumentSource.FILE.value, ClassificationLevel.INTERNAL
+    )
+
 
 _NOW = datetime.now(timezone.utc)
 UNBOUND_PAIR_ID = 999_999_999
