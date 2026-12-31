@@ -276,3 +276,38 @@ and the trust-mutation lock protocol. This is not a claim about the whole produc
 - A restricted-permission route check can be stale between the check and the
   handler. The route guard is not authoritative for mutations; the mutations
   re-check under the guard lock.
+
+## MCP credentials and OAuth destinations (this branch)
+
+- Credentials are RAW_SECRET. This covers MCP API keys, configured headers, OAuth
+  access tokens, refresh tokens, and client secrets. A grant needs purpose
+  `credential` at RAW_SECRET for an MCP server, or purpose `oauth` at RAW_SECRET for an
+  OAuth endpoint. A `tool` or `oauth` grant never covers a credential. A `tool` grant
+  never covers an OAuth credential.
+- Each OAuth endpoint needs its own grant. This includes discovery, protected
+  resource metadata, authorization server metadata, registration, token, and refresh
+  URLs. A grant on the MCP server does not cover a host named in metadata.
+- The OAuth endpoint identity is scheme, host, port, and path. Query and fragment are
+  not part of it. A URL with userinfo is refused. Admins grant that identity.
+- MCP HTTP clients do not follow redirects. A redirect target would skip the destination
+  check. An MCP server that answers with a redirect must be configured at its final URL.
+- The sandbox MCP gate uses purpose `tool` at INTERNAL. A grant at PUBLIC does not
+  authorize sandbox traffic. Credential injection also needs purpose `credential`.
+- An SSE tool refreshes its OAuth token before the call. A denied refresh ends the
+  call. A token that is still valid may be sent when refresh fails for another reason.
+  An expired token is never sent as a fallback.
+- Migration `a9c2e7f41b06` widens the purpose check to include `credential`. Its
+  downgrade stops while any `credential` grant exists.
+- Existing MCP servers need `credential` grants before their tools run again. This is
+  an operational change. Tools without the grant are left out of the turn.
+- Remaining gap: a grant can be revoked between the last check and the first byte
+  sent. The check runs immediately before each send, so the window is small. It is
+  not zero.
+- Remaining gap: the credential check is per server URL. Two servers on one host with
+  different paths need separate grants.
+- Upstream MCP server unit tests (`backend/tests/unit/onyx/server/features/mcp/`),
+  the MCP route contract test, and the external dependency MCP tests are not run by the
+  HNYDAQD workflows. The informational upstream step covers tools, chat, deep research,
+  and indexing only. These tests may fail under the credential gate. They were not
+  run for this change.
+
