@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
+from _grants import DestinationGrants
 from mcp.client.auth.oauth2 import OAuthContext
 from mcp.shared.auth import (
     OAuthClientInformationFull,
@@ -645,3 +646,26 @@ def test_unreachable_authorization_endpoint_still_redirects(
         "https://accounts.example.com/consent"
     )
     attempt_store.store.assert_called_once()
+
+
+@pytest.fixture(autouse=True)
+def destinations_granted(
+    destination_grants: DestinationGrants,
+    grant_discovery: Callable[..., None],
+) -> None:
+    """Admin grants for the destinations this module reaches.
+
+    Denied destinations are covered by the PostgreSQL suites, not here.
+    """
+    destination_grants.grant_oauth(
+        "https://accounts.example.com/authorize",
+        "https://accounts.example.com/token",
+        "https://accounts.example.com/consent",
+        "https://accounts.example.com/consent/",
+    )
+    destination_grants.grant_mcp(
+        "https://mcp.example.com/mcp",
+    )
+    grant_discovery(
+        "https://mcp.example.com/mcp", issuer_url="https://accounts.example.com"
+    )

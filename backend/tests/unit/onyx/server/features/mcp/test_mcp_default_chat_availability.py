@@ -1,6 +1,7 @@
 from unittest.mock import MagicMock
 
 import pytest
+from _grants import DestinationGrants
 from sqlalchemy import Boolean, Column, Integer, MetaData, Table, create_engine
 from sqlalchemy.orm import Session
 
@@ -224,6 +225,7 @@ def test_default_chat_checks_access_before_resolving_credentials(
     persona_id: int,
     accessible: bool,
     expected_resolution: bool,
+    destination_grants: DestinationGrants,
 ) -> None:
     from onyx.db.models import User
     from onyx.llm.interfaces import LLM
@@ -232,7 +234,9 @@ def test_default_chat_checks_access_before_resolving_credentials(
     from onyx.tools.models import PersonaToolConfiguration, ToolConfiguration
     from onyx.tools.tool_implementations.search.search_tool import PersonaSearchInfo
 
-    server = MCPServer(id=42)
+    server = MCPServer(id=42, server_url="https://example.com/mcp")
+    # The server has a TOOL grant, so this test reaches the access check.
+    destination_grants.grant_mcp("https://example.com/mcp")
     configuration = PersonaToolConfiguration(
         persona_id=persona_id,
         persona_name="Test",

@@ -1,9 +1,10 @@
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 
 import httpx
 import pytest
+from _grants import DestinationGrants
 
 from onyx.db.enums import MCPTransport
 from onyx.server.features.mcp import oauth_discovery, setup_probe
@@ -419,3 +420,30 @@ def test_probe_route_checks_permission_before_network(
         ]
     else:
         probe.assert_not_called()
+
+
+@pytest.fixture(autouse=True)
+def destinations_granted(
+    destination_grants: DestinationGrants,
+    grant_discovery: Callable[..., None],
+) -> None:
+    """Admin grants for the destinations this module reaches.
+
+    Denied destinations are covered by the PostgreSQL suites, not here.
+    """
+    destination_grants.grant_oauth(
+        "https://identity.example/authorize",
+        "https://identity.example/token",
+        "https://identity.example/register",
+    )
+    destination_grants.grant_mcp(
+        "https://mcp.example/mcp",
+        "https://mcp.example/sse",
+    )
+    grant_discovery(
+        "https://mcp.example/mcp",
+        challenge_url="https://mcp.example/metadata",
+        issuer_url="https://identity.example",
+    )
+    grant_discovery("https://mcp.example/sse", issuer_url="https://identity.example")
+    grant_discovery("https://mcp.example/mcp")

@@ -305,9 +305,18 @@ and the trust-mutation lock protocol. This is not a claim about the whole produc
   not zero.
 - Remaining gap: the credential check is per server URL. Two servers on one host with
   different paths need separate grants.
-- Upstream MCP server unit tests (`backend/tests/unit/onyx/server/features/mcp/`),
-  the MCP route contract test, and the external dependency MCP tests are not run by the
-  HNYDAQD workflows. The informational upstream step covers tools, chat, deep research,
-  and indexing only. These tests may fail under the credential gate. They were not
-  run for this change.
+- Upstream MCP unit tests (`backend/tests/unit/onyx/server/features/mcp/`) and external
+  MCP tests (`backend/tests/external_dependency_unit/server/features/mcp/`) are not in
+  any HNYDAQD workflow. A CI probe ran them on a temporary branch with the same tests.
+  The unit suite passed (366). The external suite passed 48 of 49. Limitations:
+  - `test_mcp_user_group_deletion.py` cannot import `ee.onyx`, because this fork has no
+    `ee/onyx` package. It is not deleted or skipped.
+  - `test_omitted_mcp_grant_dimensions_are_preserved` needs EE group logic and fails.
+    It is not verified as an upstream failure.
+- Upstream unit tests use a test double for the grant lookup (`conftest.py`, `_grants.py`).
+  The double is default-deny and test-only. The gate code runs. Denials are proven in the
+  PostgreSQL suites, not in these tests.
+- A redirect from the MCP server URL or from a metadata URL ends OAuth discovery as
+  `unreachable`. Discovery does not follow the redirect and does not request its target.
+  The status is not `metadata_missing`. The API status set is unchanged.
 

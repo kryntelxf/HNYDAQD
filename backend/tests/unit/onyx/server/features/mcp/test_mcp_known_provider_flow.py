@@ -8,6 +8,7 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 import pytest
+from _grants import DestinationGrants
 from mcp.shared.auth import OAuthClientInformationFull
 
 from onyx.db.enums import (
@@ -225,3 +226,20 @@ def test_completion_uses_configured_provider_context_and_sdk_exchange(
     persisted_tokens, persisted_client = persist_call.args
     assert persisted_tokens.access_token == "known-provider-token"
     assert persisted_client == _client_information()
+
+
+@pytest.fixture(autouse=True)
+def destinations_granted(
+    destination_grants: DestinationGrants,
+) -> None:
+    """Admin grants for the destinations this module reaches.
+
+    Denied destinations are covered by the PostgreSQL suites, not here.
+    """
+    destination_grants.grant_oauth(
+        "https://accounts.example.com/authorize",
+        "https://accounts.example.com/token",
+    )
+    destination_grants.grant_mcp(
+        "https://mcp.example.com/mcp",
+    )

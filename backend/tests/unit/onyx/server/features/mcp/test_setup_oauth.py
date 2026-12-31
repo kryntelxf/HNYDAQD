@@ -1,8 +1,10 @@
+from collections.abc import Callable
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlparse
 
 import httpx
 import pytest
+from _grants import DestinationGrants
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 
 from onyx.db.enums import (
@@ -287,3 +289,26 @@ async def test_existing_registration_keeps_negotiated_token_auth(
     assert token_request is not None
     assert token_request.headers["Authorization"].startswith("Basic ")
     assert b"client_secret=" not in token_request.content
+
+
+@pytest.fixture(autouse=True)
+def destinations_granted(
+    destination_grants: DestinationGrants,
+    grant_discovery: Callable[..., None],
+) -> None:
+    """Admin grants for the destinations this module reaches.
+
+    Denied destinations are covered by the PostgreSQL suites, not here.
+    """
+    destination_grants.grant_oauth(
+        "https://auth.example.com/authorize",
+        "https://auth.example.com/token",
+    )
+    destination_grants.grant_mcp(
+        "https://mcp.example.com/mcp",
+    )
+    # Fallback endpoint the SDK uses when no metadata is found.
+    destination_grants.grant_oauth("https://mcp.example.com/authorize")
+    grant_discovery(
+        "https://mcp.example.com/mcp", issuer_url="https://auth.example.com"
+    )

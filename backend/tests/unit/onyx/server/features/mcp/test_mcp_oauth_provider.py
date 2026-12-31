@@ -1,11 +1,13 @@
 import asyncio
 import base64
 import hashlib
+from collections.abc import Callable
 from typing import Any, Literal
 from urllib.parse import parse_qs, urlencode, urlparse
 
 import httpx
 import pytest
+from _grants import DestinationGrants
 from mcp.shared.auth import (
     OAuthClientInformationFull,
     OAuthMetadata,
@@ -430,3 +432,27 @@ def test_noninteractive_provider_requires_reconnection() -> None:
         match="Please reconnect to the server through Onyx",
     ):
         asyncio.run(run())
+
+
+@pytest.fixture(autouse=True)
+def destinations_granted(
+    destination_grants: DestinationGrants,
+    grant_discovery: Callable[..., None],
+) -> None:
+    """Admin grants for the destinations this module reaches.
+
+    Denied destinations are covered by the PostgreSQL suites, not here.
+    """
+    destination_grants.grant_oauth(
+        "https://accounts.example.com/token",
+        "https://accounts.example.com/authorize",
+    )
+    destination_grants.grant_mcp(
+        "https://mcp.example.com/mcp",
+    )
+    # Unauthorized responses lead to metadata discovery on the MCP host.
+    grant_discovery("https://mcp.example.com/mcp")
+    # The authorization server named in that metadata is granted separately.
+    grant_discovery(
+        "https://mcp.example.com/mcp", issuer_url="https://accounts.example.com"
+    )
