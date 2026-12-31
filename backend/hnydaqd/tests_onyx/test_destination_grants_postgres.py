@@ -8,18 +8,20 @@ Each test uses its own tenant, endpoint, and tool label, so tests do not share s
 """
 
 import contextlib
+import os
 import uuid
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 import pytest
-from sqlalchemy import select, update
-from sqlalchemy.orm import Session
+from sqlalchemy import create_engine, select, update
+from sqlalchemy.orm import Session, sessionmaker
 
 from hnydaqd.policy.connector_trust import DestinationPurpose
 from hnydaqd.policy.tool_destination import make_tool_destination
-from hnydaqd.tests_onyx.pg_support import make_user, open_session
+from hnydaqd.tests_onyx.pg_support import make_user
+from onyx.db.engine.sql_engine import build_connection_string
 from onyx.db.enums import Permission
 from onyx.db.hnydaqd_connector_trust import (
     require_restricted_permission,
@@ -46,9 +48,22 @@ _LLM_PROVIDER = "openai"
 _LEVEL_MAX = "INTERNAL"
 
 
+def _open_session() -> Session:
+    """Session on the database the Onyx Integration job migrated with alembic.
+
+    Uses HNYDAQD_PG_URL when set, else the Onyx connection settings from the job
+    environment. It never skips: a missing database fails the test. The schema is not
+    created here, because alembic already built it.
+    """
+    url = os.environ.get("HNYDAQD_PG_URL", "").strip() or build_connection_string(
+        db_api="psycopg2"
+    )
+    return sessionmaker(bind=create_engine(url))()
+
+
 @pytest.fixture(scope="module")
 def db() -> Iterator[Session]:
-    session = open_session()
+    session = _open_session()
     try:
         yield session
     finally:
@@ -280,12 +295,12 @@ def _custom_tool_setup(user: User, endpoint: str):
     return tool, label
 
 
-def _run_tool(tool) -> None:
+def _run_tool(tool):
     from onyx.agents.tools import ToolInvocation
     from onyx.llm.cancellation import CancellationSignal
     from onyx.tools.models import ToolContext
 
-    tool.run(
+    return tool.run(
         invocation=ToolInvocation(
             call_id="pg",
             arguments={},
@@ -330,7 +345,8 @@ def test_tool_execution_after_committed_revocation_is_refused(
             return_value=_ssrf_response(),
         ) as request,
     ):
-        _run_tool(tool)
+        first = _run_tool(tool)
+        assert not first.is_error
         assert request.call_count == 1
 
         revoker = Session(bind=db.get_bind())
@@ -347,8 +363,9 @@ def test_tool_execution_after_committed_revocation_is_refused(
         finally:
             revoker.close()
 
-        with pytest.raises(Exception, match="not authorized"):
-            _run_tool(tool)
+        result = _run_tool(tool)
+        assert result.is_error
+        assert "not authorized" in result.text
         assert request.call_count == 1
 
 
@@ -390,8 +407,9 @@ def test_uncommitted_revocation_does_not_stop_a_check_in_flight(
                 return_value=_ssrf_response(),
             ) as request,
         ):
-            _run_tool(tool)
-        assert request.call_count == 1
+            first = _run_tool(tool)
+            assert not first.is_error
+            assert request.call_count == 1
     finally:
         revoker.rollback()
         revoker.close()

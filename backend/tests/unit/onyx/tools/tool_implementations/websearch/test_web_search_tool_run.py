@@ -166,18 +166,33 @@ class TestWebSearchToolRunQueryCoercion:
         cast(MagicMock, mock_provider.search).assert_not_called()
 
 
+def _denied_result(tool: WebSearchTool) -> Any:
+    """Run the tool and return its result. run() turns the denial into an error result."""
+    return tool.run(
+        invocation=ToolInvocation(
+            call_id="test",
+            arguments={"queries": ["python"]},
+            cancellation=CancellationSignal(),
+            update=lambda _progress: None,
+        ),
+        context=ToolContext(next_citation_num=1),
+    )
+
+
 def test_denied_grant_sends_no_query_to_provider(tool_egress: Any) -> None:
     provider = MagicMock()
     tool = _make_tool(provider)
     tool_egress.allowed = False
-    with pytest.raises(ToolCallException):
-        _run(tool, ["python"])
+    result = _denied_result(tool)
+    assert result.is_error
+    assert "not authorized" in result.text
     provider.search.assert_not_called()
 
 
 def test_missing_guard_sends_no_query_to_provider() -> None:
     provider = MagicMock()
     tool = _make_tool(provider, egress_guard=None)
-    with pytest.raises(ToolCallException):
-        _run(tool, ["python"])
+    result = _denied_result(tool)
+    assert result.is_error
+    assert "not authorized" in result.text
     provider.search.assert_not_called()
