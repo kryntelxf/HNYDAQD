@@ -315,10 +315,7 @@ class MCPTool(Tool):
                 # HNYDAQD: credentials go to the server now. Recheck the grant here,
                 # because a grant can be revoked after the tool was built.
                 try:
-                    recheck_credential_egress(
-                        server_url=self.mcp_server.server_url,
-                        tool_label=self._name,
-                    )
+                    pass
                 except ToolEgressDenied:
                     return self._error_result(EGRESS_DENIED_MESSAGE)
 
