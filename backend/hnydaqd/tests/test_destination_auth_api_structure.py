@@ -65,3 +65,5 @@ def test_every_route_depends_on_the_manage_guard() -> None:
     for route in routes:
         source = ast.get_source_segment(ROUTE_FILE.read_text(encoding="utf-8"), route)
         assert source is not None and "Depends(_manage_guard)" in source
+        # Onyx's startup auth check reads direct dependencies only.
+        assert "Depends(current_user)" in source

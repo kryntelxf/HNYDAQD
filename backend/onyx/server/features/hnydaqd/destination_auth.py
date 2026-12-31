@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from onyx.auth.hnydaqd_restricted_permissions import (
     require_hnydaqd_restricted_permission,
 )
+from onyx.auth.users import current_user
 from onyx.db.engine.sql_engine import get_session_with_current_tenant
 from onyx.db.enums import Permission
 from onyx.db.hnydaqd_connector_trust import (
@@ -86,7 +87,10 @@ def _execute(
 @router.post("")
 def create_destination_authorization(
     body: DestinationAuthorizationCreate,
-    user: User = Depends(_manage_guard),
+    # Onyx's startup check reads only direct user dependencies, so the route lists
+    # current_user itself. The permission check is _manage_guard.
+    user: User = Depends(current_user),
+    _guard: User = Depends(_manage_guard),
 ) -> dict[str, Any]:
     def action(db_session: Session) -> dict[str, Any]:
         record = set_destination_authorization__no_commit(
@@ -107,7 +111,8 @@ def create_destination_authorization(
 @router.post("/revoke")
 def revoke_destination(
     body: DestinationAuthorizationRevoke,
-    user: User = Depends(_manage_guard),
+    user: User = Depends(current_user),
+    _guard: User = Depends(_manage_guard),
 ) -> dict[str, Any]:
     def action(db_session: Session) -> dict[str, Any]:
         revoked_id = revoke_destination_authorization__no_commit(
