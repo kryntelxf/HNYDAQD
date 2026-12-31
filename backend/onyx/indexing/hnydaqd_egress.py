@@ -74,6 +74,24 @@ def _resolve_level(
     )
 
 
+def _refuse_unbound(
+    *,
+    provider_type: ProviderType,
+    provider_name: str,
+    purpose: DestinationPurpose,
+) -> ClassificationLevel:
+    """Unbound data is RAW_SECRET. Decide it here, with no database session."""
+    level = ClassificationLevel.RAW_SECRET
+    assert_provider_allowed(provider_type, level)
+    if provider_type is not ProviderType.PRIVATE:
+        # Unreachable: the assert above refuses RAW_SECRET for every non-PRIVATE class.
+        raise ProviderRoutingError(
+            f"Unbound data cannot leave for provider {provider_name} "
+            f"({purpose.value}); data was not sent."
+        )
+    return level
+
+
 def _enforce(
     documents: Iterable[Document],
     *,
@@ -89,6 +107,12 @@ def _enforce(
 
     document_level = highest_document_classification(batch)
     cc_pair_id = _BOUND_CC_PAIR_ID.get()
+    if cc_pair_id is None:
+        return _refuse_unbound(
+            provider_type=provider_type,
+            provider_name=provider_name,
+            purpose=purpose,
+        )
     tenant_id = get_current_tenant_id()
 
     with get_session_with_current_tenant() as db_session:

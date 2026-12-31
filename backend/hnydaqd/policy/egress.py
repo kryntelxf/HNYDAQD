@@ -23,6 +23,7 @@ import os
 from hnydaqd.audit.events import AuditEventType
 from hnydaqd.audit.sink import default_audit_sink
 from hnydaqd.config import CLASSIFICATION_RANK, ClassificationLevel
+from hnydaqd.policy.client_identity import FIXED_CLIENT_CEILINGS
 from hnydaqd.policy.retrieval import MODE_ENFORCE, MODE_OFF, gate_mode, provider_ceiling
 
 logger = logging.getLogger(__name__)
@@ -48,6 +49,38 @@ def external_in_code_tool_names() -> frozenset[str]:
     return EXTERNAL_IN_CODE_TOOL_NAMES
 
 
+# Tool-egress decision, kept identical to the pre-Sprint-2P rule. A drop in the
+# LLM trust ceiling must not relax tool removal. These lists only RESTRICT. They
+# never grant PRIVATE and never raise a ceiling.
+_PRE_2P_RESTRICTED_LLM_NAMES = frozenset({"ollama", "ollama_chat", "lm_studio"})
+_PRIVATE_LABEL_ENV = "HNYDAQD_PRIVATE_LLM_PROVIDERS"
+_ENTERPRISE_SAFE_LABEL_ENV = "HNYDAQD_ENTERPRISE_SAFE_LLM_PROVIDERS"
+
+
+def _configured_names(name: str) -> frozenset[str]:
+    raw = os.environ.get(name, "")
+    return frozenset(item.strip().lower() for item in raw.split(",") if item.strip())
+
+
+def tool_egress_ceiling(llm_provider: str) -> ClassificationLevel:
+    """Ceiling that decides tool removal. It is never below the pre-2P decision."""
+    normalized = llm_provider.strip().lower()
+    fixed = FIXED_CLIENT_CEILINGS.get(llm_provider)
+    if fixed is not None:
+        return fixed
+    ceiling = provider_ceiling(llm_provider)
+    restricted = ceiling
+    if normalized in _PRE_2P_RESTRICTED_LLM_NAMES or normalized in _configured_names(
+        _PRIVATE_LABEL_ENV
+    ):
+        restricted = ClassificationLevel.RAW_SECRET
+    elif normalized in _configured_names(_ENTERPRISE_SAFE_LABEL_ENV):
+        restricted = ClassificationLevel.CONFIDENTIAL
+    if CLASSIFICATION_RANK[restricted] > CLASSIFICATION_RANK[ceiling]:
+        return restricted
+    return ceiling
+
+
 def _acknowledged() -> bool:
     return os.environ.get(ALLOW_EXTERNAL_TOOLS_ENV, "").strip().lower() == "true"
 
@@ -58,7 +91,7 @@ def external_tools_blocked(*, user_id: str, llm_provider: str) -> bool:
     if mode == MODE_OFF:
         return False
 
-    ceiling = provider_ceiling(llm_provider)
+    ceiling = tool_egress_ceiling(llm_provider)
     if CLASSIFICATION_RANK[ceiling] <= CLASSIFICATION_RANK[ClassificationLevel.INTERNAL]:
         return False  # model can never hold sensitive context
     if _acknowledged():
