@@ -2,8 +2,7 @@ from collections.abc import Callable
 from typing import cast
 from uuid import UUID
 
-from hnydaqd.policy.release_state import ReleaseStatus
-from sqlalchemy import ColumnElement, and_, or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy import cast as sa_cast
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import Session
@@ -45,6 +44,7 @@ from onyx.db.models import (
     User,
     UserFile,
 )
+from onyx.db.release_state_filters import release_display_filter
 from onyx.db.user_file import fetch_user_files_with_access_relationships
 from onyx.utils.variable_functionality import (
     fetch_ee_implementation_or_noop,
@@ -288,9 +288,12 @@ def user_can_access_chat_file(file_id: str, user: User, db_session: Session) -> 
         .join(ChatSession, ChatMessage.chat_session_id == ChatSession.id)
         .where(ChatSession.spawned_by_message_id.is_(None))
         .where(ChatMessage.files.op("@>")([{"id": file_id}]))
+        # Applies to the owner and to a share. A session flag never overrides a
+        # message's HELD, DISCARDED, or unknown status (SD-019).
+        .where(release_display_filter())
         .where(
             or_(
-                and_(ChatSession.user_id == user.id, _released_message_condition()),
+                ChatSession.user_id == user.id,
                 and_(
                     ChatSession.shared_status == ChatSessionSharedStatus.PUBLIC,
                     ChatSession.deleted.is_(False),
@@ -320,18 +323,6 @@ def user_can_access_chat_file(file_id: str, user: User, db_session: Session) -> 
         )
 
     return _user_can_access_connector_file(file_id, user, db_session)
-
-
-def _released_message_condition() -> ColumnElement[bool]:
-    """A file's message is readable by its owner only when the session is not
-    protected or the message is stamped RELEASED (B5)."""
-    return or_(
-        ChatSession.protected_context.is_(False),
-        and_(
-            ChatMessage.protection_class.is_not(None),
-            ChatMessage.release_status == ReleaseStatus.RELEASED.value,
-        ),
-    )
 
 
 def _user_can_access_chat_image_gen_file(

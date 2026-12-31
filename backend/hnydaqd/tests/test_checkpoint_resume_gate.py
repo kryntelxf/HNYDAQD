@@ -45,8 +45,9 @@ def test_missing_status_refuses_in_protected_session() -> None:
     )
 
 
-def test_missing_status_keeps_legacy_resume_when_unprotected() -> None:
-    assert checkpoint_resume_allowed(
+def test_missing_status_refuses_resume_when_unprotected() -> None:
+    # NULL refuses in every session: a resume sends content to a model (SD-019).
+    assert not checkpoint_resume_allowed(
         session_protected=False, release_statuses=[None, None]
     )
 

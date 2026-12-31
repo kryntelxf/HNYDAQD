@@ -153,10 +153,14 @@ Separate open issue (not fixed, cause not investigated):
 - Legacy rows: `protected_context=False` comes from the migration default. Production code never
   writes `False`. No historical signal proves a row is non-protected. The predicates treat these
   rows as unprotected only for compatibility. They are not verified non-protected.
-- `NULL` release status in an unprotected session stays readable. This preserves Onyx history.
-  Pre-release-state data is not classified.
+- `NULL` release status denies in provider context, checkpoint resume, and external destinations,
+  in every session. Owner policy: no authorization proves that unclassified history may reach a model.
+  Effect: legacy unprotected sessions cannot continue an old branch, and auto-naming falls back to the
+  default name for them. Data is not backfilled and not changed.
+- `NULL` stays visible to the owner in a non-protected session (replay, search, file access). It is
+  never treated as `RELEASED`.
 - Legacy sessions skip the protected-session history check. The checks in SD-019 still apply to
-  `HELD` and `DISCARDED` content in those sessions.
+  `HELD`, `DISCARDED`, and `NULL` content in those sessions.
 - Database paths (`load_message_branch`, `read_resume_protection__no_commit`, the resume gate in
   `run_store.py`) were not executed here. The required `sqlalchemy` package is missing.
 - `continuation_readable` exists only in an uncommitted worktree change. It is not in HEAD.

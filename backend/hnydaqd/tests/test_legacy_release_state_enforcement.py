@@ -11,6 +11,7 @@ import pytest
 from hnydaqd.policy.checkpoint_resume_rules import checkpoint_resume_allowed
 from hnydaqd.policy.release_state import (
     ReleaseStatus,
+    display_readable,
     external_destination_readable,
     history_readable,
 )
@@ -35,10 +36,10 @@ def test_history_denies_unknown_status_in_unprotected_session() -> None:
     assert not history_readable("RAW_SECRET", "PENDING", session_protected=False)
 
 
-def test_history_keeps_unprotected_unclassified_row_readable() -> None:
-    # Pre-release-state rows hold NULL in both columns. Denying them would break
-    # ordinary Onyx history, so the NULL case stays readable.
-    assert history_readable(None, None, session_protected=False)
+def test_history_denies_unprotected_unclassified_row() -> None:
+    # Pre-release-state rows hold NULL in both columns. Owner policy: NULL never
+    # enters provider context without a provable authorization path (SD-019).
+    assert not history_readable(None, None, session_protected=False)
 
 
 def test_history_keeps_released_content_readable_in_unprotected_session() -> None:
@@ -70,14 +71,17 @@ def test_resume_refuses_blocking_status_in_protected_session(status: str) -> Non
     )
 
 
-def test_resume_keeps_legacy_null_statuses_when_unprotected() -> None:
-    assert checkpoint_resume_allowed(session_protected=False, release_statuses=[None])
+@pytest.mark.parametrize("protected", [False, True])
+def test_resume_denies_legacy_null_statuses(protected: bool) -> None:
+    assert not checkpoint_resume_allowed(
+        session_protected=protected, release_statuses=[None]
+    )
 
 
 def test_resume_allows_released_statuses_when_unprotected() -> None:
     assert checkpoint_resume_allowed(
         session_protected=False,
-        release_statuses=[ReleaseStatus.RELEASED.value, None],
+        release_statuses=[ReleaseStatus.RELEASED.value],
     )
 
 
@@ -91,8 +95,8 @@ def test_external_denies_blocking_status_in_unprotected_session(status: str) -> 
     )
 
 
-def test_external_keeps_legacy_unclassified_row_unchanged() -> None:
-    assert external_destination_readable(None, None, session_protected=False)
+def test_external_denies_legacy_unclassified_row() -> None:
+    assert not external_destination_readable(None, None, session_protected=False)
 
 
 # One invariant across every path.
@@ -112,3 +116,24 @@ def test_invariant_blocking_status_denied_on_every_path(
     assert not checkpoint_resume_allowed(
         session_protected=session_protected, release_statuses=[status]
     )
+
+
+# Display (replay and search): NULL stays visible to its owner, never as RELEASED.
+
+
+@pytest.mark.parametrize("status", BLOCKING_STATUSES)
+@pytest.mark.parametrize("protected", [False, True])
+def test_display_hides_blocking_status(status: str, protected: bool) -> None:
+    assert not display_readable("RAW_SECRET", status, session_protected=protected)
+
+
+def test_display_keeps_legacy_null_visible_when_unprotected() -> None:
+    assert display_readable(None, None, session_protected=False)
+
+
+def test_display_hides_legacy_null_in_protected_session() -> None:
+    assert not display_readable(None, None, session_protected=True)
+
+
+def test_display_hides_unknown_status() -> None:
+    assert not display_readable("RAW_SECRET", "PENDING", session_protected=False)

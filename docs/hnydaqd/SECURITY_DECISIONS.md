@@ -109,8 +109,9 @@ Status: PROVISIONAL. Supersedes the scope described in SD-017.
 - Evidence: six application tests in `tests/external_dependency_unit/chat/test_run_store.py`
   (DG-1 section). NOT EXECUTED in this environment. Pure tests: `test_checkpoint_resume_gate.py`.
 - Summary scope: the summary lookup on the resume path (`find_summary_for_ancestry`) filters on the
-  response's own `chat_session_id`. Compaction writes the summary row into that same session, with
-  `release_status` HELD. The gate therefore reads a status for the summary row.
+  response's own `chat_session_id`. Compaction writes the summary row into that same session, stamped
+  with `STAMP_PROTECTION` and `STAMP_STATUS` (`RELEASED`), at `onyx/db/chat_response.py:632-633`.
+  The gate therefore reads `RELEASED` for the summary row. The row is not `HELD`.
 - Retry scope: `dispatch_pending_chat_messages` reaches `start_chat_turn`, then the turn that calls
   `store.resume` (`onyx/chat/execution.py`, around line 684). The gate covers this path because
   `resume` is the single entry for it. Evidence is by code path. No application test exercises
@@ -140,12 +141,21 @@ Status: PROVISIONAL. Enforced by pure predicates. Database wiring not executed i
     Before this fix, `HELD` resumed in a protected session. That was a defect.
   - External destinations: `external_destination_readable` (`hnydaqd/policy/release_state.py`).
 - Unknown status strings deny in every session.
-- Missing status (`NULL`) in an unprotected session stays readable. Pre-release-state rows hold
-  `NULL`. Denying them would break ordinary Onyx history. This does not promote `NULL` to `RELEASED`.
-  In a protected session, `NULL` still denies.
+- Missing status (`NULL`) denies in every session for provider context, checkpoint resume, and
+  external destinations. Owner policy: `NULL` never enters a model prompt without a provable
+  authorization path. Pre-release-state rows hold `NULL`, so legacy continuation and rename naming
+  now refuse. This is an explicit, visible limitation. Owner direction: no backfill, no change to
+  existing rows, no promotion of `NULL` to `RELEASED`.
+- Display (session replay, search, file access for the owner) keeps `NULL` visible only in a
+  non-protected session. `display_readable` and `release_display_filter` (`onyx/db/release_state_filters.py`)
+  mirror each other.
+- Copy to a new session (Slack thread copy) copies only `RELEASED` content with a known class.
 - Legacy rows (`protected_context=False` from the migration default) are not treated as verified
   non-protected. This change does not classify them. See KNOWN_LIMITATIONS.
 - Test change: `test_protected_session_with_readable_statuses_resumes` no longer lists `HELD` as a
   resumable status. The old assertion contradicted this invariant. Owner review required.
 - Evidence: `hnydaqd/tests/test_legacy_release_state_enforcement.py`. Ten of its cases failed before
-  the fix and pass after it.
+  the fix and pass after it. SQL read-path wiring: `onyx/access/access.py` (`user_can_access_chat_file`),
+  `onyx/db/chat_search.py`, `onyx/db/chat.py` (`get_chat_messages_by_session(release_visible_only=...)`,
+  Slack copy), and `onyx/server/query_and_chat/chat_backend.py` (replay, rename gate). Database tests
+  for these paths were not executed in this environment.

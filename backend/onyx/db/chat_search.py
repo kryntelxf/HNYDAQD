@@ -1,13 +1,13 @@
 from typing import List, Optional, Tuple
 from uuid import UUID
 
-from hnydaqd.policy.release_state import ReleaseStatus
-from sqlalchemy import ColumnElement, and_, column, desc, func, or_, select
+from sqlalchemy import ColumnElement, column, desc, func, select
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy.sql.expression import ColumnClause
 
 from onyx.db.chat import visible_chat_messages_filter
 from onyx.db.models import ChatMessage, ChatSession
+from onyx.db.release_state_filters import release_display_filter
 
 
 def search_chat_sessions(
@@ -88,16 +88,8 @@ def search_chat_sessions(
         .join(ChatSession, ChatMessage.chat_session_id == ChatSession.id)
         .where(*base_conditions)
         .where(visible_chat_messages_filter())
-        # Released check runs before matching, so unreleased text never matches (B4).
-        .where(
-            or_(
-                ChatSession.protected_context.is_(False),
-                and_(
-                    ChatMessage.protection_class.is_not(None),
-                    ChatMessage.release_status == ReleaseStatus.RELEASED.value,
-                ),
-            )
-        )
+        # Release check runs before matching, so unreleased text never matches (B4, SD-019).
+        .where(release_display_filter())
         .where(message_tsv.op("@@")(ts_query))
     )
 

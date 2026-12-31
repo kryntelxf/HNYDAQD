@@ -16,10 +16,11 @@ from fastapi import (
     Response,
 )
 from fastapi.responses import JSONResponse, StreamingResponse
+from hnydaqd.identity.onyx_user import resolve_hnydaqd_role
+from hnydaqd.policy.release_state import history_readable
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from hnydaqd.identity.onyx_user import resolve_hnydaqd_role
 from onyx.access.access import user_can_access_chat_file
 from onyx.agents.models import MessageDelivery, RunStatus
 from onyx.auth.api_key import get_hashed_api_key_from_request
@@ -541,6 +542,8 @@ def get_chat_session(
         prefetch_message_details=True,
         # the replay builds search and fetch packets from these
         prefetch_tool_call_search_docs=True,
+        # HELD, DISCARDED, and unknown messages never reach the replay (SD-019)
+        release_visible_only=True,
     )
 
     # Convert messages to ChatMessageDetail format
@@ -761,6 +764,19 @@ def rename_chat_session(
             db_session=db_session,
         )
         session_override = chat_session.llm_override
+        # The LLM would read every message in full_history. Keep the fallback name
+        # when any message is not readable, so blocked content never reaches a model
+        # (SD-019).
+        session_protected = bool(chat_session.protected_context)
+        if not all(
+            history_readable(
+                message.protection_class,
+                message.release_status,
+                session_protected=session_protected,
+            )
+            for message in full_history
+        ):
+            return RenameChatSessionResponse(new_name=DEFAULT_CHAT_SESSION_NAME)
     new_name = _generate_or_fallback_chat_session_name(
         chat_history=full_history,
         request=request,

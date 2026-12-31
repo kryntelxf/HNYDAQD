@@ -127,16 +127,16 @@ def history_readable(
 ) -> bool:
     """Decide whether a stored message may enter model history for its own session.
 
-    HELD and DISCARDED deny in every session. Unknown values deny too. Outside a
-    protected session, other values, including NULL, stay readable as before.
-    Inside one, a message is readable only with a known class and RELEASED
-    status. The reader is the same session, so it has clearance.
+    This predicate feeds provider context. NULL denies in every session: no
+    authorization proves that unclassified history may leave HNYDAQD. HELD,
+    DISCARDED, and unknown values deny too. A RELEASED message is readable
+    outside a protected session. Inside one, it needs a known class.
     """
     parsed = _parse_stored(protection_class, release_status)
     if parsed is None:
         return False
     klass, status = parsed
-    if status in (ReleaseStatus.HELD, ReleaseStatus.DISCARDED):
+    if status is None or status in (ReleaseStatus.HELD, ReleaseStatus.DISCARDED):
         return False
     if not session_protected:
         return True
@@ -157,14 +157,14 @@ def external_destination_readable(
     """Decide whether content may leave HNYDAQD for an external destination.
 
     An external destination such as Slack has no clearance. Protected content
-    never goes there, even when RELEASED. HELD and DISCARDED deny in every
-    session. Other unprotected content keeps its current behavior.
+    never goes there, even when RELEASED. NULL, HELD, DISCARDED, and unknown
+    values deny in every session.
     """
     parsed = _parse_stored(protection_class, release_status)
     if parsed is None:
         return False
     klass, status = parsed
-    if status in (ReleaseStatus.HELD, ReleaseStatus.DISCARDED):
+    if status is None or status in (ReleaseStatus.HELD, ReleaseStatus.DISCARDED):
         return False
     if not session_protected:
         return True
@@ -174,3 +174,27 @@ def external_destination_readable(
         release_status=status,
         has_clearance=False,
     )
+
+
+def display_readable(
+    protection_class: str | None,
+    release_status: str | None,
+    *,
+    session_protected: bool,
+) -> bool:
+    """Decide whether a stored message may be shown to a reader of its session.
+
+    This mirrors release_display_filter() in onyx/db/release_state_filters.py.
+    Display of legacy NULL history is kept for ACL-checked reads. NULL never
+    counts as RELEASED, and it never enters provider context.
+    HELD, DISCARDED, and unknown values stay hidden everywhere.
+    """
+    parsed = _parse_stored(protection_class, release_status)
+    if parsed is None:
+        return False
+    klass, status = parsed
+    if status is None:
+        return not session_protected
+    if status is ReleaseStatus.RELEASED:
+        return not session_protected or klass is not None
+    return False

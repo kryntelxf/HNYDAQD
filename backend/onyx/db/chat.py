@@ -69,6 +69,7 @@ from onyx.db.models import (
 )
 from onyx.db.models import SearchDoc as DBSearchDoc
 from onyx.db.persona import get_best_persona_id_for_user
+from onyx.db.release_state_filters import release_display_filter
 from onyx.error_handling.error_codes import OnyxErrorCode
 from onyx.error_handling.exceptions import OnyxError
 from onyx.file_store.constants import AGENT_CHECKPOINT_FILE_PREFIX
@@ -710,6 +711,14 @@ def add_chats_to_session_from_slack_thread(
     ):
         if chat_message.message_type == MessageType.SYSTEM:
             continue
+        # Copy only RELEASED content with a known class. Copying stamps RELEASED on
+        # the new row, so NULL or HELD content must never pass here (SD-019).
+        if not history_readable(
+            chat_message.protection_class,
+            chat_message.release_status,
+            session_protected=True,
+        ):
+            continue
         reasoning = get_chat_message_reasoning(chat_message)
         new_root_message = create_new_chat_message(
             db_session=db_session,
@@ -779,6 +788,9 @@ def get_chat_messages_by_session(
     prefetch_tool_call_search_docs: bool = False,
     # Load only these messages (one page of the session); None loads all.
     message_ids: Collection[int] | None = None,
+    # Display reads keep only messages that the release gate shows (SD-019).
+    # Provider context leaves this off, so history_readable denies in one place.
+    release_visible_only: bool = False,
 ) -> list[ChatMessage]:
     if not skip_permission_check:
         # bug if we ever call this expecting the permission check to not be skipped
@@ -797,6 +809,8 @@ def get_chat_messages_by_session(
     )
     if message_ids is not None:
         stmt = stmt.where(ChatMessage.id.in_(message_ids))
+    if release_visible_only:
+        stmt = stmt.where(release_display_filter())
 
     if prefetch_message_details:
         stmt = stmt.options(
