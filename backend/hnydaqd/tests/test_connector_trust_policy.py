@@ -44,6 +44,7 @@ def _grant(**overrides: object) -> DestinationGrant:
         "purpose": DestinationPurpose.EMBEDDING,
         "max_level": L.INTERNAL.value,
         "active": True,
+        "expires_at": NOW + timedelta(days=30),
     }
     values.update(overrides)
     return DestinationGrant(**values)  # type: ignore[arg-type]
@@ -330,6 +331,15 @@ def test_trust_never_raises_document_classification_without_document_level() -> 
     assert result is L.RAW_SECRET
 
 
+def test_grant_without_expiry_is_refused() -> None:
+    assert not destination_permits(
+        "PUBLIC",
+        request=REQUEST,
+        grant=_grant(expires_at=None),
+        provider_clearance="INTERNAL",
+    )
+
+
 def test_grant_before_expiry_is_permitted() -> None:
     grant = _grant(expires_at=NOW + timedelta(seconds=1))
     assert destination_permits(
@@ -362,4 +372,3 @@ def test_naive_expiry_or_naive_clock_denies() -> None:
         provider_clearance="INTERNAL",
         now=naive,
     )
-

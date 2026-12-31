@@ -1,7 +1,11 @@
 """add expiry to destination authorization
 
-Adds a nullable expires_at column. Existing grants keep NULL, which means no expiry,
-so no row changes meaning. No row is inserted or backfilled.
+Adds a nullable expires_at column. No row is inserted or backfilled. A grant with a
+NULL expiry is refused at runtime, so an existing grant must be granted again with an
+expiry before it permits anything.
+
+Downgrade drops the expiry column. It refuses while any active grant exists, because
+dropping the column would turn those grants into grants that never expire.
 
 Revision ID: d6a2e9b04f15
 Revises: e8b3c1a04d27
@@ -29,4 +33,14 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    active = (
+        op.get_bind()
+        .execute(sa.text(f"SELECT count(*) FROM {_TABLE} WHERE revoked_at IS NULL"))
+        .scalar_one()
+    )
+    if active:
+        raise RuntimeError(
+            f"Refusing to drop destination grant expiry: {active} active grant(s) "
+            "exist. Revoke them first."
+        )
     op.drop_column(_TABLE, "expires_at")

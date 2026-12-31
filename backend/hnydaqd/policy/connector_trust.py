@@ -222,11 +222,13 @@ def destination_permits(
     """
     if grant is None or not grant.active:
         return False
-    if grant.expires_at is not None:
-        if now.tzinfo is None or grant.expires_at.tzinfo is None:
-            return False
-        if now >= grant.expires_at:
-            return False
+    # A grant without expiry is refused. Expiry is part of the grant contract.
+    if grant.expires_at is None:
+        return False
+    if now.tzinfo is None or grant.expires_at.tzinfo is None:
+        return False
+    if now >= grant.expires_at:
+        return False
     if (
         grant.tenant_id != request.tenant_id
         or grant.provider != request.provider

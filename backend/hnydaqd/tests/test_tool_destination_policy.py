@@ -46,6 +46,7 @@ def _grant(**overrides: object) -> DestinationGrant:
         "purpose": DestinationPurpose.TOOL,
         "max_level": ClassificationLevel.INTERNAL.value,
         "active": True,
+        "expires_at": NOW + timedelta(days=30),
     }
     values.update(overrides)
     return DestinationGrant(**values)  # type: ignore[arg-type]
@@ -76,6 +77,10 @@ def _permits(
 @pytest.mark.parametrize("expires_at", [NOW, NOW - timedelta(seconds=1)])
 def test_expired_tool_grant_denies(expires_at: datetime) -> None:
     assert _permits(_grant(expires_at=expires_at)) is False
+
+
+def test_tool_grant_without_expiry_is_refused() -> None:
+    assert _permits(_grant(expires_at=None)) is False
 
 
 def test_unexpired_tool_grant_permits() -> None:

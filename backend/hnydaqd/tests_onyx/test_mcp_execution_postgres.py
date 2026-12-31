@@ -24,6 +24,7 @@ from hnydaqd.tests_onyx.pg_grant_fixtures import (
     revoke,
     user_with,
 )
+from hnydaqd.tests_onyx.pg_support import make_user
 from onyx.db.enums import (
     MCPAuthenticationPerformer,
     MCPAuthenticationType,
@@ -145,9 +146,10 @@ def _run(tool: Any) -> Any:
 
 
 def _member(db: Session) -> User:
-    member = User(id=uuid4(), email="member@example.com", enable_memory_tool=False)
+    member = make_user(f"member-{uuid4().hex[:8]}@example.com")
     db.add(member)
     db.flush()
+    db.commit()
     return member
 
 
@@ -155,9 +157,7 @@ def _member(db: Session) -> User:
 
 
 @pytest.mark.parametrize("case", ["missing", "revoked", "expired", "cross_tenant"])
-def test_refused_grant_never_reaches_credentials(
-    db: Session, case: str
-) -> None:
+def test_refused_grant_never_reaches_credentials(db: Session, case: str) -> None:
     manager = user_with(db, "mcp-manager", [Permission.HNYDAQD_DESTINATION_AUTH_MANAGE])
     member = _member(db)
     url = new_endpoint()
@@ -220,9 +220,7 @@ def test_authorized_server_resolves_then_executes(db: Session) -> None:
 # Revoked after construction: the next execution is refused before the request.
 
 
-def test_revocation_after_construction_stops_execution(
-    db: Session
-) -> None:
+def test_revocation_after_construction_stops_execution(db: Session) -> None:
     manager = user_with(db, "mcp-manager", [Permission.HNYDAQD_DESTINATION_AUTH_MANAGE])
     member = _member(db)
     url = new_endpoint()
