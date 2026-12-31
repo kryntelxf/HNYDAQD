@@ -295,7 +295,9 @@ def test_discovery_blocks_metadata_network_hops_without_exposing_internal_url(
     result = asyncio.run(
         oauth_discovery.discover_oauth_capabilities("https://8.8.8.8/mcp")
     )
-    assert result.status == "unreachable"
+    # Redirects are not followed. The metadata address is never requested.
+    expected = "metadata_missing" if hop == "redirect" else "unreachable"
+    assert result.status == expected
     assert result.supports_automatic_registration is None
     assert requests == ["https://8.8.8.8/mcp"]
     assert blocked_url not in result.model_dump_json()

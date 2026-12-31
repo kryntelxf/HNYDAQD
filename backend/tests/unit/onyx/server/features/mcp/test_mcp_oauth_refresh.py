@@ -842,3 +842,6 @@ def destinations_granted(
     destination_grants.grant_mcp(
         "https://mcp.gitlab.example.com/mcp",
     )
+    # The test configures server_url without /mcp, so requests to /mcp are
+    # checked as OAuth destinations. Grant that exact URL.
+    destination_grants.grant_oauth("https://mcp.gitlab.example.com/mcp")

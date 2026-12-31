@@ -23,6 +23,7 @@ from mcp.client.auth.utils import (
     build_protected_resource_metadata_discovery_urls,
 )
 
+from onyx.server.features.mcp import api as mcp_api
 from onyx.server.features.mcp import hnydaqd_outbound
 from onyx.tools import hnydaqd_egress_guard
 
@@ -59,7 +60,7 @@ def destination_grants(monkeypatch: pytest.MonkeyPatch) -> Iterator[DestinationG
             logger.warning("test grant missing for MCP server %s", endpoint)
         return granted
 
-    for module in (hnydaqd_outbound, hnydaqd_egress_guard):
+    for module in (hnydaqd_outbound, hnydaqd_egress_guard, mcp_api):
         monkeypatch.setattr(module, "get_session_with_current_tenant", no_session)
     monkeypatch.setattr(hnydaqd_outbound, "check_oauth_destination", oauth_granted)
     monkeypatch.setattr(hnydaqd_outbound, "check_tool_destination", mcp_granted)

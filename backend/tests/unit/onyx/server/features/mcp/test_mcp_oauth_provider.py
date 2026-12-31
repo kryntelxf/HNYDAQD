@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import hashlib
+from collections.abc import Callable
 from typing import Any, Literal
 from urllib.parse import parse_qs, urlencode, urlparse
 
@@ -436,6 +437,7 @@ def test_noninteractive_provider_requires_reconnection() -> None:
 @pytest.fixture(autouse=True)
 def destinations_granted(
     destination_grants: DestinationGrants,
+    grant_discovery: Callable[..., None],
 ) -> None:
     """Admin grants for the destinations this module reaches.
 
@@ -448,3 +450,5 @@ def destinations_granted(
     destination_grants.grant_mcp(
         "https://mcp.example.com/mcp",
     )
+    # Unauthorized responses lead to metadata discovery on the MCP host.
+    grant_discovery("https://mcp.example.com/mcp")

@@ -307,6 +307,8 @@ def destinations_granted(
     destination_grants.grant_mcp(
         "https://mcp.example.com/mcp",
     )
+    # Fallback endpoint the SDK uses when no metadata is found.
+    destination_grants.grant_oauth("https://mcp.example.com/authorize")
     grant_discovery(
         "https://mcp.example.com/mcp", issuer_url="https://auth.example.com"
     )

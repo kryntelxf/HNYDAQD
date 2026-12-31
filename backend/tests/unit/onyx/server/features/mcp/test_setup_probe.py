@@ -446,3 +446,4 @@ def destinations_granted(
         issuer_url="https://identity.example",
     )
     grant_discovery("https://mcp.example/sse", issuer_url="https://identity.example")
+    grant_discovery("https://mcp.example/mcp")
