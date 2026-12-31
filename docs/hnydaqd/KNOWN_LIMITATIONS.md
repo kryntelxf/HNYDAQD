@@ -175,3 +175,56 @@ points in Onyx, and a documented list of unproven areas. It should not be
 described as production-ready or audited. Recommended pre-transfer work:
 an Onyx integration test job, persistent audit storage, shared ledger/DLP state,
 encryption wiring with a KMS, and an independent security review.
+
+## Release state: production writers and image files (SD-020)
+
+- No production code writes `HELD` or `DISCARDED`. The predicates enforce them, but no current
+  write produces them. Release enforcement for those values is not exercised by real data yet.
+- Generated image files (`CHAT_IMAGE_GEN`) carry only `chat_session_id` in their metadata. The
+  image branch of `user_can_access_chat_file` checks the session, not the message. A file cannot
+  be tied to a `HELD` or `DISCARDED` message, because no link exists. A `PUBLIC` unprotected share
+  exposes such a file by id. This is not a proven bypass, because no `HELD` writer exists. Fixing it
+  needs a message link in the schema.
+- Slack button sends are denied for all content (SD-021).
+
+## Slack outbound and provenance (SD-021)
+
+- Slack answers are not delivered by the bot, and the button denies, until a verified destination authorization exists.
+- `RAW_SECRET` is a default stamp on every new message. It does not show actual sensitivity.
+- Origin is not stored. The origin column design exists, but no migration is created or run.
+- No session is verified non-protected. The ordinary-content path in `slack_outbound_allowed` cannot be reached in production today.
+- Provider transmission of protected content is not covered by this gate. It is outside this sprint.
+
+## LLM provider egress (SD-022)
+
+- Production chat LLM calls now carry a per-call context (SD-024), but they still deny: provenance is never
+  trusted, because no origin store exists, and protected sessions have no provider authorization.
+- Secondary LLM flows, subagents, and the restoration path have no context and deny.
+- Environment variables that name providers are not authorization. No verified authorization store exists.
+- Embedding, image generation, rerank, voice, web search, MCP and custom tools, sandbox, webhook, and
+  Slack federated search are not covered by this gate.
+- Onyx tests that call the LLM class without a scope now deny. Not run here.
+
+## Chat turn egress context (SD-024)
+
+- The chat turn derives trusted facts, but no chat LLM call passes the gate yet. `provenance_trusted` is
+  always `False`. No origin store exists, and SD-023 is design only.
+- The new user message is stamped from constants, not read back from the database.
+- Subagents, restoration, and secondary flows deny. Their use needs a separate purpose and evidence.
+- Database-backed fact loading was not executed here.
+
+## Message provenance (SD-025)
+
+- No trusted origin exists for ordinary human chat messages. Ordinary LLM calls stay denied.
+- Fixed in SD-026: `_accepted_inputs` no longer records a message without `InputMessageMetadata` as
+  HUMAN. Stored HUMAN fallback rows from before the fix are not backfilled and remain a false claim.
+- `SendMessageRequest.origin` is client-supplied. It must not be used as trust.
+- Every stored row is RAW_SECRET and every session is protected by default. Ordinary chat cannot pass
+  the class gate even with a provenance source.
+
+## Input source rollout (SD-026)
+
+- The fix stops false HUMAN attribution. It does not establish message provenance, and it does not
+  restore LLM functionality.
+- Deploy every instance to a version with `InputSource.UNKNOWN` together. Old readers fail on
+  stored "unknown" values.

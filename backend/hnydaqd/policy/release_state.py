@@ -112,7 +112,9 @@ def _parse_stored(
 ) -> tuple[ClassificationLevel | None, ReleaseStatus | None] | None:
     """Parse stored strings. Return None when a value is invalid."""
     try:
-        klass = None if protection_class is None else ClassificationLevel(protection_class)
+        klass = (
+            None if protection_class is None else ClassificationLevel(protection_class)
+        )
         status = None if release_status is None else ReleaseStatus(release_status)
     except ValueError:
         return None
@@ -174,6 +176,27 @@ def external_destination_readable(
         release_status=status,
         has_clearance=False,
     )
+
+
+def copy_provenance(
+    protection_class: str | None,
+    release_status: str | None,
+) -> tuple[str, str]:
+    """Return the classification and status that a copied message keeps.
+
+    A copy keeps its source's values. It never gains a higher classification, and
+    it never gets a new release decision. Only RELEASED content with a known class
+    may be copied. Any other source raises before the caller writes a row (SD-020).
+    """
+    if not history_readable(protection_class, release_status, session_protected=True):
+        raise ValueError("Source message may not be copied")
+    parsed = _parse_stored(protection_class, release_status)
+    if parsed is None:
+        raise ValueError("Source message may not be copied")
+    klass, status = parsed
+    if klass is None or status is None:
+        raise ValueError("Source message may not be copied")
+    return klass.value, status.value
 
 
 def display_readable(

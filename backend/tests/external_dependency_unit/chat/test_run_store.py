@@ -3419,20 +3419,14 @@ def _set_session_statuses(
     db_session.commit()
 
 
-def _resume_state(
-    db_session: Session, message_id: int
-) -> tuple[int | None, RunStatus | None, int, int | None]:
-    """Epoch and status of the response, then ownership version and epoch of its checkpoint."""
+def _resume_state(db_session: Session, message_id: int) -> tuple[RunStatus | None, int]:
+    """Response status and checkpoint ownership_version. Fencing uses
+    ownership_version; the execution_epoch column is unused and not compared."""
     db_session.expire_all()
     response = db_session.get(ChatMessage, message_id)
     checkpoint = db_session.get(ChatResponseCheckpoint, message_id)
     assert response is not None and checkpoint is not None
-    return (
-        response.execution_epoch,
-        response.response_status,
-        checkpoint.ownership_version,
-        checkpoint.execution_epoch,
-    )
+    return response.response_status, checkpoint.ownership_version
 
 
 def _suspended_root(
@@ -3524,7 +3518,7 @@ def test_protected_parent_with_discarded_message_denies_resume_without_side_effe
         with pytest.raises(OnyxError) as raised:
             remote.resume(run_id, context=AgentState())
         assert raised.value.error_code == OnyxErrorCode.PROTECTED_CONTEXT_DENIED
-        # A denied resume advances no epoch and changes no ownership or claim state.
+        # A denied resume changes no response status and no ownership_version.
         assert _resume_state(db_session, int(run_id)) == before
     finally:
         _set_session_statuses(db_session, branch[0], None)

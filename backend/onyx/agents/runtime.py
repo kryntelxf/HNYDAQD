@@ -12,6 +12,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, Protocol, TypedDict, cast
 from uuid import uuid4
 
+from hnydaqd.policy.llm_scope import iter_under_egress
 from pydantic import BaseModel, JsonValue, TypeAdapter
 
 from onyx.agents.compaction import (
@@ -1905,7 +1906,13 @@ def _advance_step(
         generation_started = time.monotonic()
         completed = False
         try:
-            with closing(llm.stream(request, generation_context)) as events:
+            # The scope is active only while the provider stream runs (SD-024).
+            with closing(
+                iter_under_egress(
+                    generation_context.egress,
+                    lambda: llm.stream(request, generation_context),
+                )
+            ) as events:
                 for event in events:
                     cancellation_signal.check()
                     # Socket timeouts bound blocked reads; check the total budget between events.

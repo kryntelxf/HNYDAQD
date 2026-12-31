@@ -8,6 +8,7 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, cast, get_type_hints
 
+from hnydaqd.policy.llm_egress import LlmDestination, enforce_llm_egress
 from pydantic import BaseModel, JsonValue, TypeAdapter
 from readerwriterlock import rwlock
 
@@ -1015,6 +1016,13 @@ class LitellmLLM(LLM):
         env_injection_enabled: bool | None = None,
         deadline: float | None = None,
     ) -> "LiteLLMModelResponse | CustomStreamWrapper":
+        # Egress gate (SD-022): the first statement, before any payload is built.
+        enforce_llm_egress(
+            LlmDestination(
+                provider=self.config.model_provider,
+                endpoint=self.config.api_base,
+            )
+        )
         # Lazy loading to avoid memory bloat for non-inference flows
         from litellm.exceptions import BadRequestError
 

@@ -6,6 +6,7 @@ from uuid import UUID
 from hnydaqd.policy.release_state import (
     STAMP_PROTECTION,
     STAMP_STATUS,
+    copy_provenance,
     history_readable,
 )
 from pydantic import TypeAdapter
@@ -711,8 +712,8 @@ def add_chats_to_session_from_slack_thread(
     ):
         if chat_message.message_type == MessageType.SYSTEM:
             continue
-        # Copy only RELEASED content with a known class. Copying stamps RELEASED on
-        # the new row, so NULL or HELD content must never pass here (SD-019).
+        # Copy only RELEASED content with a known class. The copy keeps the source's
+        # values (SD-020). NULL or HELD content never passes here.
         if not history_readable(
             chat_message.protection_class,
             chat_message.release_status,
@@ -731,6 +732,7 @@ def add_chats_to_session_from_slack_thread(
             message_type=chat_message.message_type,
             reasoning_tokens=reasoning,
             commit=False,
+            copied_from=chat_message,
         )
     db_session.commit()
 
@@ -1179,7 +1181,19 @@ def create_new_chat_message(
     commit: bool = True,
     reserved_message_id: int | None = None,
     reasoning_tokens: str | None = None,
+    # Set only for a copy. The copy keeps this message's classification and
+    # release status instead of the stamp (SD-020). Validated before any write.
+    copied_from: ChatMessage | None = None,
 ) -> ChatMessage:
+    if copied_from is not None:
+        if reserved_message_id is not None:
+            raise ValueError("A copy cannot reuse an existing message row")
+        protection_class, release_status = copy_provenance(
+            copied_from.protection_class, copied_from.release_status
+        )
+    else:
+        protection_class = STAMP_PROTECTION.value
+        release_status = STAMP_STATUS.value
     if reserved_message_id is not None:
         # Edit existing message
         existing_message = db_session.query(ChatMessage).get(reserved_message_id)
@@ -1211,8 +1225,8 @@ def create_new_chat_message(
             skill_messages=skill_messages or [],
             error=error,
             reasoning_tokens=reasoning_tokens,
-            protection_class=STAMP_PROTECTION.value,
-            release_status=STAMP_STATUS.value,
+            protection_class=protection_class,
+            release_status=release_status,
         )
         db_session.add(new_chat_message)
 
