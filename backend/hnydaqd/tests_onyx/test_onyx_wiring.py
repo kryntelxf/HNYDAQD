@@ -412,7 +412,8 @@ def test_search_tool_gate_treats_an_mcp_client_as_an_external_model(monkeypatch)
         return {c.document_id for c in SearchTool._apply_hnydaqd_gate(fake, chunks)}
 
     monkeypatch.setenv("HNYDAQD_PRIVATE_LLM_PROVIDERS", "ollama")
-    assert run(None) == {"int"}  # a label does not lift the owner's own screen
+    # Retrieval-only (no LLM) is governed by role, so the owner's screen is unchanged.
+    assert run(None) == {"int", "raw"}
     assert run("mcp") == {"int"}  # result leaves for the client's model
     assert run("mcp", retrieval_only=False) == {"int"}  # non-raw /search too
 

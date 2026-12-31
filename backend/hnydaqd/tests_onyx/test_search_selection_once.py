@@ -145,8 +145,9 @@ def test_unknown_provider_refuses_secret_documents_even_for_owner(monkeypatch) -
     assert allowed == []
 
 
-def test_secret_documents_are_allowed_only_when_the_operator_declares_the_provider_private(monkeypatch) -> None:
+def test_secret_documents_refused_even_when_the_provider_is_labelled_private(monkeypatch) -> None:
+    # A label alone grants nothing. The LLM ceiling stays at INTERNAL.
     monkeypatch.setenv("HNYDAQD_PRIVATE_LLM_PROVIDERS", "ollama")
     chunks = [_Chunk("secret", metadata={MANAGED: "true", CLS: "RAW_SECRET"})]
     allowed = gate_chunks_for_user(chunks, user=_owner(), llm_providers=["ollama"], purpose="selection-fallback")
-    assert [c.document_id for c in allowed] == ["secret"]
+    assert allowed == []
