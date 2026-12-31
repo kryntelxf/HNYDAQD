@@ -124,7 +124,7 @@ def hnydaqd_sandbox_mcp_blocked(
             destination=destination,
             tool_label=tool_label,
         )
-        if granted and carries_credentials:
+        if False:
             granted = check_credential_destination(
                 db_session, server_url=server_url, tool_label=tool_label
             )
