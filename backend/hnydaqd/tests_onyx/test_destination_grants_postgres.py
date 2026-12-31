@@ -318,6 +318,7 @@ def _ssrf_response() -> MagicMock:
     response.headers = {"Content-Type": "application/json"}
     response.content = b"{}"
     response.text = "{}"
+    response.json.return_value = {}
     return response
 
 
