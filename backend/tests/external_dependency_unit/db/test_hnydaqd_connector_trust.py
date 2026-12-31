@@ -133,6 +133,7 @@ def _assign_directly(
                 permission=permission.value,
                 reason="test setup",
                 granted_by=user.id,
+                granted_via="user",
             )
         )
     db_session.flush()
@@ -916,6 +917,7 @@ def test_concurrent_revocation_of_last_two_holders_keeps_one(
                 permission=_READ.value,
                 reason="race setup",
                 granted_by=manager,
+                granted_via="user",
             )
         )
     db_session.commit()
@@ -964,6 +966,7 @@ def test_concurrent_assignment_and_revocation_leave_consistent_holders(
                 permission=_READ.value,
                 reason="race setup",
                 granted_by=manager,
+                granted_via="user",
             )
         )
     db_session.commit()
@@ -1227,6 +1230,7 @@ def test_concurrent_direct_sql_and_service_revocation_keep_one_holder(
                 permission=_READ.value,
                 reason="race setup",
                 granted_by=manager,
+                granted_via="user",
             )
         )
     db_session.commit()
