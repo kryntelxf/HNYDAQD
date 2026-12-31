@@ -88,6 +88,11 @@ from onyx.indexing.document_push import (
     push_document_via_config,
 )
 from onyx.indexing.embedder import IndexingEmbedder, embed_chunks_with_failure_handling
+from onyx.indexing.hnydaqd_egress import (
+    assert_contextual_rag_provider_allowed,
+    assert_indexing_llm_allowed,
+    bind_indexing_cc_pair,
+)
 from onyx.indexing.models import (
     DocAwareChunk,
     DocMetadataAwareIndexChunk,
@@ -1043,9 +1048,7 @@ def _enforce_image_summarization_policy(document: Document, llm: LLM) -> None:
     """HNYDAQD: refuse to send a document's images to a model its classification
     forbids. Raises ProviderRoutingError; the document then fails and is retried,
     the same fail-closed rule as the contextual path."""
-    from hnydaqd.policy.indexing import assert_indexing_llm_allowed
-
-    assert_indexing_llm_allowed([document], llm.config.model_provider)
+    assert_indexing_llm_allowed([document], llm)
 
 
 def _process_image_sections(
@@ -1154,11 +1157,9 @@ def _enforce_contextual_rag_policy(
     indexed silently without context, and never sent to a disallowed provider.
     Classification comes from trusted metadata only (unmanaged = RAW_SECRET).
     """
-    from hnydaqd.policy.indexing import assert_contextual_rag_provider_allowed
-
     assert_contextual_rag_provider_allowed(
         [chunks_by_doc[0].source_document],
-        llm.config.model_provider,
+        llm,
     )
 
 
@@ -1869,6 +1870,17 @@ def index_doc_batch(
     )
 
 
+def _resolve_cc_pair_id(adapter: IndexingBatchAdapter) -> int | None:
+    """Resolve the connector pair on the server; unknown pairs stay unbound."""
+    if adapter.connector_id is None or adapter.credential_id is None:
+        return None
+    with get_session_with_current_tenant() as db_session:
+        cc_pair = get_connector_credential_pair(
+            db_session, adapter.connector_id, adapter.credential_id
+        )
+    return None if cc_pair is None else cc_pair.id
+
+
 def run_indexing_pipeline(
     *,
     document_batch: list[Document],
@@ -1909,74 +1921,78 @@ def run_indexing_pipeline(
     placeholder (see skip_tabular_content). Only connector indexing sets it:
     user files and the ingestion API need the content they were given.
     """
-    # Chunking and enrichment follow the settings whose index is written, not
-    # whichever row is PRESENT or FUTURE at this moment.
-    if db_session is not None:
-        search_settings = get_search_settings_by_id(
-            db_session, written_search_settings_id
-        )
-    else:
-        with get_session_with_current_tenant() as _sess:
+    with bind_indexing_cc_pair(_resolve_cc_pair_id(adapter)):
+        # Chunking and enrichment follow the settings whose index is written, not
+        # whichever row is PRESENT or FUTURE at this moment.
+        if db_session is not None:
             search_settings = get_search_settings_by_id(
-                _sess, written_search_settings_id
+                db_session, written_search_settings_id
             )
-    if search_settings is None:
-        raise RuntimeError(f"Search settings {written_search_settings_id} not found")
+        else:
+            with get_session_with_current_tenant() as _sess:
+                search_settings = get_search_settings_by_id(
+                    _sess, written_search_settings_id
+                )
+        if search_settings is None:
+            raise RuntimeError(
+                f"Search settings {written_search_settings_id} not found"
+            )
 
-    multipass_config = get_multipass_config(search_settings)
+        multipass_config = get_multipass_config(search_settings)
 
-    contextual_rag_configured = (
-        search_settings.enable_contextual_rag or ENABLE_CONTEXTUAL_RAG
-    )
-    image_summarization_llm = _get_image_summarization_llm(
-        document_batch, get_image_extraction_and_analysis_enabled()
-    )
-    image_summarization_configured = image_summarization_llm is not None
-    llm_enrichment_configured = (
-        contextual_rag_configured or image_summarization_configured
-    )
-    llm_enrichment_allowed = (
-        not llm_enrichment_configured or _system_llm_enrichment_is_allowed()
-    )
-    llm = None
-    if contextual_rag_configured and llm_enrichment_allowed:
-        llm = get_contextual_rag_llm_for_search_settings(search_settings)
-
-    chunker = chunker or Chunker(
-        tokenizer=embedder.embedding_model.tokenizer,
-        enable_multipass=multipass_config.multipass_indexing,
-        enable_large_chunks=multipass_config.enable_large_chunks,
-        enable_contextual_rag=contextual_rag_configured and llm_enrichment_allowed,
-        # after every doc, update status in case there are a bunch of really long docs
-    )
-
-    trace_context = (
-        ensure_trace(
-            INDEXING_PIPELINE_TRACE_NAME,
-            content_mode=TraceContentMode.METADATA_ONLY,
+        contextual_rag_configured = (
+            search_settings.enable_contextual_rag or ENABLE_CONTEXTUAL_RAG
         )
-        if llm_enrichment_configured
-        else nullcontext()
-    )
-    with trace_context:
-        return index_doc_batch_with_handler(
-            chunker=chunker,
-            embedder=embedder,
-            document_index=document_index,
-            document_batch=document_batch,
-            request_id=request_id,
-            tenant_id=tenant_id,
-            adapter=adapter,
-            enable_contextual_rag=contextual_rag_configured,
-            llm_enrichment_allowed=llm_enrichment_allowed,
-            image_summarization_llm=image_summarization_llm,
-            llm=llm,
-            ignore_time_skip=ignore_time_skip,
-            index_to_secondary=index_to_secondary,
-            from_beginning=from_beginning,
-            force_update=force_update,
-            skip_document_row_writes=skip_document_row_writes,
-            skip_spreadsheet_content=skip_spreadsheet_content,
-            written_search_settings_id=written_search_settings_id,
-            stamp_content_hash=stamp_content_hash,
-)
+        image_summarization_llm = _get_image_summarization_llm(
+            document_batch, get_image_extraction_and_analysis_enabled()
+        )
+        image_summarization_configured = image_summarization_llm is not None
+        llm_enrichment_configured = (
+            contextual_rag_configured or image_summarization_configured
+        )
+        llm_enrichment_allowed = (
+            not llm_enrichment_configured or _system_llm_enrichment_is_allowed()
+        )
+        llm = None
+        if contextual_rag_configured and llm_enrichment_allowed:
+            llm = get_contextual_rag_llm_for_search_settings(search_settings)
+
+        chunker = chunker or Chunker(
+            tokenizer=embedder.embedding_model.tokenizer,
+            enable_multipass=multipass_config.multipass_indexing,
+            enable_large_chunks=multipass_config.enable_large_chunks,
+            enable_contextual_rag=contextual_rag_configured and llm_enrichment_allowed,
+            # after every doc, update status in case there are a bunch of really
+            # long docs
+        )
+
+        trace_context = (
+            ensure_trace(
+                INDEXING_PIPELINE_TRACE_NAME,
+                content_mode=TraceContentMode.METADATA_ONLY,
+            )
+            if llm_enrichment_configured
+            else nullcontext()
+        )
+        with trace_context:
+            return index_doc_batch_with_handler(
+                chunker=chunker,
+                embedder=embedder,
+                document_index=document_index,
+                document_batch=document_batch,
+                request_id=request_id,
+                tenant_id=tenant_id,
+                adapter=adapter,
+                enable_contextual_rag=contextual_rag_configured,
+                llm_enrichment_allowed=llm_enrichment_allowed,
+                image_summarization_llm=image_summarization_llm,
+                llm=llm,
+                ignore_time_skip=ignore_time_skip,
+                index_to_secondary=index_to_secondary,
+                from_beginning=from_beginning,
+                force_update=force_update,
+                skip_document_row_writes=skip_document_row_writes,
+                skip_spreadsheet_content=skip_spreadsheet_content,
+                written_search_settings_id=written_search_settings_id,
+                stamp_content_hash=stamp_content_hash,
+            )

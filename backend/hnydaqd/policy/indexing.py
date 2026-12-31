@@ -1,4 +1,8 @@
-"""HNYDAQD policy helpers for Onyx indexing-time LLM processing."""
+"""HNYDAQD policy helpers for Onyx indexing-time LLM processing.
+
+The enforcement gate lives in onyx/indexing/hnydaqd_egress.py. This module only
+computes the strictest document classification in a batch.
+"""
 
 from __future__ import annotations
 
@@ -9,9 +13,6 @@ from hnydaqd.config import (
     ClassificationLevel,
 )
 from hnydaqd.policy.retrieval import classification_from_metadata
-from hnydaqd.providers.onyx import (
-    assert_onyx_llm_provider_allowed,
-)
 
 
 def _document_classification(
@@ -36,39 +37,7 @@ def highest_document_classification(
     for document in documents:
         level = _document_classification(document)
 
-        if (
-            CLASSIFICATION_RANK[level]
-            > CLASSIFICATION_RANK[highest]
-        ):
+        if CLASSIFICATION_RANK[level] > CLASSIFICATION_RANK[highest]:
             highest = level
 
     return highest
-
-
-def assert_indexing_llm_allowed(
-    documents: Iterable[object],
-    llm_provider: str,
-) -> ClassificationLevel:
-    """Block any indexing-time LLM call that would send these documents' content.
-
-    Raises ProviderRoutingError when the provider may not receive the strictest
-    classification in the batch. Unmanaged metadata counts as RAW_SECRET.
-    """
-
-    highest = highest_document_classification(documents)
-
-    assert_onyx_llm_provider_allowed(
-        llm_provider,
-        highest,
-    )
-
-    return highest
-
-
-def assert_contextual_rag_provider_allowed(
-    documents: Iterable[object],
-    llm_provider: str,
-) -> ClassificationLevel:
-    """Contextual RAG is one indexing-time LLM use; same rule as the generic check."""
-
-    return assert_indexing_llm_allowed(documents, llm_provider)

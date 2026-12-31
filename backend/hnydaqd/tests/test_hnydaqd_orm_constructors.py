@@ -14,6 +14,7 @@ MODELS = "onyx/db/models.py"
 CALL_SITES = [
     "onyx/db/hnydaqd_connector_trust.py",
     "tests/external_dependency_unit/db/test_hnydaqd_connector_trust.py",
+    "tests/external_dependency_unit/db/test_hnydaqd_indexing_egress.py",
 ]
 MODELS_UNDER_TEST = {
     "HnydaqdConnectorTrust",
