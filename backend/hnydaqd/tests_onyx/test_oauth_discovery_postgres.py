@@ -12,6 +12,11 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from mcp.client.auth.utils import (
+    build_oauth_authorization_server_metadata_discovery_urls,
+    build_protected_resource_metadata_discovery_urls,
+)
+from mcp.shared.auth_utils import resource_url_from_server_url
 from sqlalchemy.orm import Session
 
 from hnydaqd.policy.connector_trust import DestinationPurpose
@@ -22,11 +27,33 @@ from hnydaqd.tests_onyx.pg_grant_fixtures import (
     user_with,
 )
 from onyx.db.enums import Permission
+from onyx.db.models import User
 from onyx.error_handling.error_codes import OnyxErrorCode
 from onyx.error_handling.exceptions import OnyxError
 from onyx.server.features.mcp import oauth_discovery
 
 pytestmark = pytest.mark.usefixtures("tenant", "same_session")
+
+
+def _prm_candidates(mcp_url: str, prm_url: str) -> list[str]:
+    """Every protected resource metadata URL discovery may request, in SDK order."""
+    return build_protected_resource_metadata_discovery_urls(prm_url, mcp_url)
+
+
+def _as_candidates(auth_base: str, mcp_url: str) -> list[str]:
+    return build_oauth_authorization_server_metadata_discovery_urls(auth_base, mcp_url)
+
+
+def _grant_each(db: Session, manager: User, urls: list[str]) -> None:
+    for endpoint in urls:
+        grant_for(
+            db,
+            manager,
+            provider="oauth",
+            endpoint=endpoint,
+            purpose=DestinationPurpose.OAUTH,
+            max_level="RAW_SECRET",
+        )
 
 
 def _setup() -> tuple[str, str, str]:
@@ -56,7 +83,10 @@ def _run_discovery(
                 request=request,
             )
         if url == prm_url:
-            body = {"resource": mcp_url, "authorization_servers": [auth_base]}
+            body = {
+                "resource": str(resource_url_from_server_url(mcp_url)),
+                "authorization_servers": [auth_base],
+            }
             return httpx.Response(200, json=body, request=request)
         return httpx.Response(404, request=request)
 
@@ -73,25 +103,20 @@ def _run_discovery(
 def test_metadata_on_other_host_is_refused_before_request(
     db: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The PRM host has a grant. The authorization server host, named in the PRM,
-    has none. Its metadata request must never leave the process."""
+    """Every PRM candidate has a grant. The authorization server host has none, so
+    its metadata request must never leave the process."""
     mcp_url, prm_url, auth_base = _setup()
     manager = user_with(
         db, "discovery-manager", [Permission.HNYDAQD_DESTINATION_AUTH_MANAGE]
     )
-    grant_for(
-        db,
-        manager,
-        provider="oauth",
-        endpoint=prm_url,
-        purpose=DestinationPurpose.OAUTH,
-        max_level="RAW_SECRET",
-    )
+    _grant_each(db, manager, _prm_candidates(mcp_url, prm_url))
 
     seen: list[str] = []
     with pytest.raises(OnyxError) as raised:
         _run_discovery(monkeypatch, mcp_url, prm_url, auth_base, seen)
     assert raised.value.error_code == OnyxErrorCode.UNAUTHORIZED
+    # The PRM step ran, so the refusal happened at the authorization server host.
+    assert prm_url in seen
     assert not any(url.startswith(auth_base) for url in seen)
 
 
@@ -114,20 +139,13 @@ def test_mcp_resource_grant_does_not_cover_metadata_host(
 def test_metadata_with_its_own_grant_is_requested(
     db: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With an OAUTH grant for each metadata URL, the request reaches the transport."""
+    """With an OAUTH grant for each candidate URL, the request reaches the transport."""
     mcp_url, prm_url, auth_base = _setup()
     manager = user_with(
         db, "discovery-manager", [Permission.HNYDAQD_DESTINATION_AUTH_MANAGE]
     )
-    for endpoint in (prm_url, f"{auth_base}/.well-known/oauth-authorization-server"):
-        grant_for(
-            db,
-            manager,
-            provider="oauth",
-            endpoint=endpoint,
-            purpose=DestinationPurpose.OAUTH,
-            max_level="RAW_SECRET",
-        )
+    _grant_each(db, manager, _prm_candidates(mcp_url, prm_url))
+    _grant_each(db, manager, _as_candidates(auth_base, mcp_url))
 
     seen: list[str] = []
     _run_discovery(monkeypatch, mcp_url, prm_url, auth_base, seen)
