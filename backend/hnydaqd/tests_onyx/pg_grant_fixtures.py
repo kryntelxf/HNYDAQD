@@ -113,6 +113,15 @@ def user_with(db: Session, label: str, permissions: list[Permission]) -> User:
     return user
 
 
+def plain_user(db: Session, label: str, permissions: list[Permission]) -> User:
+    """A user with ordinary permissions. Those never go in the restricted table."""
+    user = make_user(f"{label}-{uuid.uuid4().hex[:8]}@example.com")
+    user.effective_permissions = [permission.value for permission in permissions]
+    db.add(user)
+    db.commit()
+    return user
+
+
 def grant(db: Session, manager: User, provider: str, endpoint: str) -> None:
     set_destination_authorization__no_commit(
         db,

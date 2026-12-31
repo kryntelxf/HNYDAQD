@@ -578,7 +578,7 @@ def set_connector_trust__no_commit(
     )
     level = _validated_level(max_level)
     stated_reason = _validated_reason(reason)
-    pair = db_session.get(ConnectorCredentialPair, cc_pair_id)
+    pair = _connector_pair(db_session, cc_pair_id)
     if pair is None:
         raise OnyxError(OnyxErrorCode.NOT_FOUND, "Connector pair not found.")
     connector = db_session.get(Connector, pair.connector_id)
@@ -648,6 +648,15 @@ def set_connector_trust__no_commit(
     return record
 
 
+def _connector_pair(
+    db_session: Session, cc_pair_id: int
+) -> ConnectorCredentialPair | None:
+    """Look up a pair by its id. The primary key is (connector_id, credential_id)."""
+    return db_session.scalar(
+        select(ConnectorCredentialPair).where(ConnectorCredentialPair.id == cc_pair_id)
+    )
+
+
 def effective_connector_level(
     db_session: Session,
     *,
@@ -660,7 +669,7 @@ def effective_connector_level(
     a missing ceiling resolves to RAW_SECRET. An active trust record above the current
     ceiling is a policy violation. It is audited and resolves to RAW_SECRET.
     """
-    pair = db_session.get(ConnectorCredentialPair, cc_pair_id)
+    pair = _connector_pair(db_session, cc_pair_id)
     connector = None if pair is None else db_session.get(Connector, pair.connector_id)
     trust = db_session.scalar(
         select(HnydaqdConnectorTrust).where(

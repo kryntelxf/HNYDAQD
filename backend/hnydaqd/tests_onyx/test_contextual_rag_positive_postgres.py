@@ -171,9 +171,13 @@ def _arrange(db: Session, case: str) -> tuple[int, str]:
     )
     if case == "cross_tenant":
         with in_tenant(f"other-{uuid.uuid4().hex[:8]}"):
+            other = user_with(
+                db, "rag-other", [Permission.HNYDAQD_DESTINATION_AUTH_MANAGE]
+            )
+
             grant_for(
                 db,
-                manager,
+                other,
                 provider="openai",
                 endpoint=api_base,
                 purpose=purpose,

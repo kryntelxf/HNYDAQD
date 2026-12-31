@@ -163,7 +163,7 @@ def test_refused_oauth_grant_states_deny(db: Session, case: str) -> None:
         with in_tenant(f"other-{url[-8:]}"):
             grant_for(
                 db,
-                manager,
+                _manager(db),
                 provider="oauth",
                 endpoint=url,
                 purpose=DestinationPurpose.OAUTH,

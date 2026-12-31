@@ -21,6 +21,7 @@ from hnydaqd.tests_onyx.pg_grant_fixtures import (
     grant,
     in_tenant,
     new_endpoint,
+    plain_user,
     revoke,
     user_with,
 )
@@ -132,8 +133,12 @@ def _arrange(db: Session, tenant: str, url: str, case: str) -> object:
     if case == "expired":
         expire(db, url)
     if case == "cross_tenant":
+        # The manager must hold its assignment in the tenant that writes the grant.
         with in_tenant(f"other-{tenant[-8:]}"):
-            grant(db, manager, "mcp", url)
+            other = user_with(
+                db, "mcp-api-manager", [Permission.HNYDAQD_DESTINATION_AUTH_MANAGE]
+            )
+            grant(db, other, "mcp", url)
     return manager
 
 
@@ -146,7 +151,7 @@ def test_list_tools_denied_before_credentials_or_discovery(
 ) -> None:
     url = f"{new_endpoint()}/mcp"
     _arrange(db, tenant, url, case)
-    member = user_with(db, "member", [Permission.BASIC_ACCESS])
+    member = plain_user(db, "member", [Permission.BASIC_ACCESS])
     client = _client(db, member)
 
     with _outbound(url) as spies:
@@ -182,7 +187,7 @@ def test_list_tools_authorized_resolves_then_discovers(
         db, "mcp-api-manager", [Permission.HNYDAQD_DESTINATION_AUTH_MANAGE]
     )
     grant(db, manager, "mcp", url)
-    member = user_with(db, "member", [Permission.BASIC_ACCESS])
+    member = plain_user(db, "member", [Permission.BASIC_ACCESS])
     client = _client(db, member)
 
     with _outbound(url) as spies:
@@ -210,7 +215,7 @@ def test_save_credentials_denied_before_validation_or_persist(
 ) -> None:
     url = f"{new_endpoint()}/mcp"
     _arrange(db, tenant, url, case)
-    member = user_with(db, "member", [Permission.BASIC_ACCESS])
+    member = plain_user(db, "member", [Permission.BASIC_ACCESS])
     client = _client(db, member)
 
     with _outbound(url) as spies:
@@ -234,7 +239,7 @@ def test_save_credentials_authorized_validates_then_persists(
         db, "mcp-api-manager", [Permission.HNYDAQD_DESTINATION_AUTH_MANAGE]
     )
     grant(db, manager, "mcp", url)
-    member = user_with(db, "member", [Permission.BASIC_ACCESS])
+    member = plain_user(db, "member", [Permission.BASIC_ACCESS])
     client = _client(db, member)
 
     with _outbound(url) as spies:
@@ -256,7 +261,7 @@ def test_save_credentials_authorized_validates_then_persists(
 def test_probe_denied_before_streaming(db: Session, tenant: str, case: str) -> None:
     url = f"{new_endpoint()}/mcp"
     _arrange(db, tenant, url, case)
-    admin = user_with(db, "probe-admin", [Permission.MANAGE_ACTIONS])
+    admin = plain_user(db, "probe-admin", [Permission.MANAGE_ACTIONS])
     client = _client(db, admin)
 
     with _outbound(url) as spies:
@@ -293,7 +298,7 @@ def test_probe_authorized_streams(db: Session, tenant: str) -> None:
         db, "mcp-api-manager", [Permission.HNYDAQD_DESTINATION_AUTH_MANAGE]
     )
     grant(db, manager, "mcp", url)
-    admin = user_with(db, "probe-admin", [Permission.MANAGE_ACTIONS])
+    admin = plain_user(db, "probe-admin", [Permission.MANAGE_ACTIONS])
     client = _client(db, admin)
 
     with _outbound(url) as spies:
