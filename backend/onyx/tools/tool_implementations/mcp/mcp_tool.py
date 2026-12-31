@@ -36,6 +36,11 @@ from onyx.server.features.mcp.oauth import (
 )
 from onyx.server.metrics.mcp_client import record_mcp_client_tool_outcome
 from onyx.server.metrics.mcp_common import MCPToolCallStatus
+from onyx.tools.hnydaqd_egress_guard import (
+    ToolEgressDenied,
+    ToolEgressGuard,
+    recheck_tool_egress,
+)
 from onyx.tools.interface import Tool
 from onyx.tools.models import (
     CodeModeExposure,
@@ -99,6 +104,9 @@ def _normalize_parameters_schema(schema: dict[str, Any] | None) -> dict[str, Any
     return schema
 
 
+EGRESS_DENIED_MESSAGE = "This MCP tool is not authorized to send data to its server."
+
+
 class MCPTool(Tool):
     """Tool implementation for MCP (Model Context Protocol) servers"""
 
@@ -117,6 +125,7 @@ class MCPTool(Tool):
         additional_headers: dict[str, str] | None = None,
         resolved_credentials: ResolvedMCPCredentials | None = None,
         approval: ToolApprovalScope | None = None,
+        egress_guard: ToolEgressGuard | None = None,
     ) -> None:
 
         self._id = tool_id
@@ -136,6 +145,7 @@ class MCPTool(Tool):
         )
 
         self._mcp_tool_name = tool_name
+        self._egress_guard = egress_guard
         self._name = normalize_external_tool_name(
             self.code_mode_function_name.qualified
         )
@@ -206,6 +216,11 @@ class MCPTool(Tool):
         _start = time.monotonic()
         _server = self.mcp_server.name
         outcome = MCPToolCallStatus.ERROR
+        # HNYDAQD: recheck the grant before credentials or arguments leave.
+        try:
+            recheck_tool_egress(self._egress_guard)
+        except ToolEgressDenied:
+            return self._error_result(EGRESS_DENIED_MESSAGE)
         try:
             request_headers = {
                 name: value

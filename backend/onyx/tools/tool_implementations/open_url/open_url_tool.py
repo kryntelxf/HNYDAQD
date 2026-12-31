@@ -27,6 +27,11 @@ from onyx.db.engine.sql_engine import get_session_with_current_tenant
 from onyx.db.models import User
 from onyx.document_index.interfaces import DocumentIndex, DocumentSectionRequest
 from onyx.llm.models import ToolDefinition, ToolResult
+from onyx.tools.hnydaqd_egress_guard import (
+    ToolEgressDenied,
+    ToolEgressGuard,
+    recheck_tool_egress,
+)
 from onyx.tools.interface import (
     CITATIONS_PER_TOOL_CALL,
     Tool,
@@ -394,6 +399,7 @@ class OpenURLTool(Tool):
         web_fetch_disabled: bool = False,
         # HNYDAQD: provider of the answering LLM; None is treated as EXTERNAL.
         llm_provider: str | None = None,
+        egress_guard: ToolEgressGuard | None = None,
     ) -> None:
         """Initialize the OpenURLTool.
 
@@ -414,6 +420,7 @@ class OpenURLTool(Tool):
         self._document_index = document_index
         self._user = user
         self._web_fetch_disabled = web_fetch_disabled
+        self._egress_guard = egress_guard
         self._llm_provider = llm_provider
 
         self._provider: WebContentProvider | None
@@ -867,6 +874,14 @@ class OpenURLTool(Tool):
                 for url in urls
             ]
 
+        # HNYDAQD: recheck the grant before any URL leaves for the content provider.
+        try:
+            recheck_tool_egress(self._egress_guard)
+        except ToolEgressDenied:
+            return [], [
+                FailedFetch(url=url, failure_reason=WEB_FETCH_DISABLED_REASON)
+                for url in urls
+            ]
         raw_web_contents = self._provider.contents(urls)
         # Track per-URL failure reasons (preferred) but de-dupe by URL since the
         # same URL can show up in both the "empty" and "scrape unsuccessful"

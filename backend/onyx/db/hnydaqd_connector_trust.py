@@ -20,6 +20,7 @@ Invariants:
 Functions ending in __no_commit flush but do not commit. The caller commits.
 """
 
+import datetime
 import hashlib
 import hmac
 import logging
@@ -132,6 +133,23 @@ def _record_rejection(
         operation=operation,
         target_table=target_table,
         target_id=target_id,
+        detail=detail,
+    )
+
+
+def record_destination_rejection(
+    *, actor_id: UUID | None, operation: str, detail: dict[str, object]
+) -> None:
+    """Audit a refused destination-authorization API call in its own transaction.
+
+    A failed write raises INTERNAL_ERROR, so the refusal stays fail closed.
+    """
+    _record_audit_event(
+        actor_id=actor_id,
+        actor_kind="user" if actor_id is not None else "anonymous",
+        operation=operation,
+        target_table=_DESTINATION_TABLE,
+        target_id="destination_authorization",
         detail=detail,
     )
 
@@ -740,6 +758,7 @@ def set_destination_authorization__no_commit(
     purpose: DestinationPurpose,
     max_level: str,
     reason: str,
+    expires_at: datetime.datetime,
 ) -> HnydaqdDestinationAuthorization:
     actor_id = _require_locked(
         db_session, actor, Permission.HNYDAQD_DESTINATION_AUTH_MANAGE
@@ -753,6 +772,7 @@ def set_destination_authorization__no_commit(
         raise OnyxError(OnyxErrorCode.BAD_REQUEST, "Invalid endpoint.")
     level = _validated_level(max_level)
     stated_reason = _validated_reason(reason)
+    _validate_expiry(db_session, expires_at)
     _revoke_active_destination__no_commit(
         db_session,
         actor_id=actor_id,
@@ -770,6 +790,7 @@ def set_destination_authorization__no_commit(
         max_level=level,
         reason=stated_reason,
         created_by=actor_id,
+        expires_at=expires_at,
     )
     db_session.add(record)
     db_session.flush()
@@ -787,9 +808,30 @@ def set_destination_authorization__no_commit(
             "purpose": purpose.value,
             "max_level": level,
             "reason": stated_reason,
+            "expires_at": expires_at.isoformat(),
         },
     )
     return record
+
+
+_MAX_GRANT_LIFETIME = datetime.timedelta(days=366)
+
+
+def _validate_expiry(db_session: Session, expires_at: datetime.datetime) -> None:
+    """Require a timezone-aware expiry in the future, within a fixed lifetime.
+
+    The database clock is the reference, so application clock skew cannot pass
+    a stale expiry.
+    """
+    if expires_at.tzinfo is None:
+        raise OnyxError(OnyxErrorCode.BAD_REQUEST, "Expiry must include a timezone.")
+    db_now = db_session.scalar(select(func.now()))
+    if db_now is None:
+        raise OnyxError(OnyxErrorCode.INTERNAL_ERROR, "Database clock unavailable.")
+    if expires_at <= db_now:
+        raise OnyxError(OnyxErrorCode.BAD_REQUEST, "Expiry must be in the future.")
+    if expires_at - db_now > _MAX_GRANT_LIFETIME:
+        raise OnyxError(OnyxErrorCode.BAD_REQUEST, "Expiry is too far in the future.")
 
 
 def revoke_destination_authorization__no_commit(
@@ -905,13 +947,19 @@ def is_destination_permitted(
             purpose=DestinationPurpose(row.purpose),
             max_level=row.max_level,
             active=row.revoked_at is None,
+            expires_at=row.expires_at,
         )
     )
+    # Database clock decides expiry, so application clock skew cannot extend a grant.
+    now = db_session.scalar(select(func.now()))
+    if now is None:
+        return False
     return destination_permits(
         level,
         request=request,
         grant=grant,
         provider_clearance=provider_clearance,
+        now=now,
     )
 
 

@@ -136,10 +136,25 @@ Separate open issue (not fixed, cause not investigated):
   external providers until the operator changes the classification or provider.
 - External tools need an active `tool` destination grant. The former operator
   acknowledgement, `HNYDAQD_ALLOW_EXTERNAL_TOOLS_ON_PRIVATE_LLM`, no longer has
-  effect. Grants have no expiry. A revoked grant stops a tool from the next turn,
-  because tools are built per turn. Web fetch and the Onyx web crawler have no fixed
-  destination, so they are refused. No admin route creates `tool` grants yet. The
-  PostgreSQL tests for these grants have not run in this sprint.
+  effect. Each grant has a required expiry. An expired, revoked, or other-tenant
+  grant is denied. The gate runs again right before each external request, so a
+  revocation affects a tool built earlier in the turn. Web fetch has no fixed
+  destination, so it is refused. Web search uses only its fixed search endpoint and
+  returns snippets. The dynamic crawler content path is refused, with no fallback.
+- Residual window: the recheck and the external send are separate steps. A
+  revocation that commits between them can still let one request through. Closing it
+  needs a lock held across the request. A worker thread can have at most one call in
+  flight at a revocation commit (tested with one worker).
+- `HNYDAQD_RETRIEVAL_GATE=off` turns off both the construction gate and the
+  execution-time recheck. The default is `enforce`, and an unknown value is
+  `enforce`. `audit` logs and does not block.
+- The `tool` grant API is `POST /hnydaqd/destination-authorizations` and
+  `POST /hnydaqd/destination-authorizations/revoke`. It requires
+  `HNYDAQD_DESTINATION_AUTH_MANAGE`, with no admin-panel or superuser bypass. It has no
+  list route. Its PostgreSQL tests have not run in CI.
+- The Alembic chain had two heads at `66c30a3`. A merge revision
+  (`e8b3c1a04d27`) joins them. Upgrade, downgrade, and upgrade on PostgreSQL have not
+  run here.
 - Use `HNYDAQD_RETRIEVAL_GATE=audit` to observe impact before enforcing.
 
 ## Remediasi dan Risiko Terbuka (B1 & B2)

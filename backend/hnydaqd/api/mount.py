@@ -51,3 +51,19 @@ def mount_hnydaqd_api(
         return False
     include_router(application, router, dependencies=[dependency])
     return True
+
+
+def mount_destination_auth_api(
+    application: Any,
+    include_router: Callable[..., None],
+) -> None:
+    """Mount the destination grant API with its restricted-permission guard only.
+
+    The guard is applied per route in the router itself. This function never adds
+    the admin-panel dependency, so admin status cannot open these routes.
+    """
+    from onyx.server.features.hnydaqd.destination_auth import (
+        router as destination_auth_router,
+    )
+
+    include_router(application, destination_auth_router)

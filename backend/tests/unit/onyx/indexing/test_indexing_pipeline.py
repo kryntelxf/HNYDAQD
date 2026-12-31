@@ -10,6 +10,7 @@ from typing import Any, List, cast
 from unittest.mock import MagicMock, Mock, patch
 
 import pytest
+from hnydaqd.providers.router import ProviderRoutingError
 
 from onyx.access.models import ExternalAccess
 from onyx.connectors.cross_connector_utils.tabular_section_utils import (
@@ -254,6 +255,18 @@ def test_contextual_rag(
     )
     chunks = chunker.chunk(indexing_documents)
 
+    if enable_contextual_rag:
+        # Unbound data cannot reach an external LLM: refused before any call.
+        with pytest.raises(ProviderRoutingError):
+            add_contextual_summaries(
+                chunks=chunks,
+                llm=mock_llm,
+                tokenizer=llm_tokenizer,
+                chunk_token_limit=chunker.chunk_token_limit * 2,
+            )
+        assert mock_llm_invoke_count == 0
+        return
+
     chunks = add_contextual_summaries(
         chunks=chunks,
         llm=mock_llm,
@@ -268,19 +281,8 @@ def test_contextual_rag(
     assert "tag1" in chunks[0].metadata_suffix_keyword
     assert "tag2" in chunks[0].metadata_suffix_semantic
 
-    # The doc summary is computed once (the first LLM call) and shared by every
-    # chunk. The per-chunk context calls then run in parallel
-    # (run_functions_tuples_in_parallel), so the mock's "TestN" counter is assigned
-    # to chunks in nondeterministic order — assert the SET of contexts rather than a
-    # per-chunk ordering.
-    if enable_contextual_rag:
-        assert all(chunk.doc_summary == "Test1" for chunk in chunks)
-        assert {chunk.chunk_context for chunk in chunks} == {
-            f"Test{n}" for n in range(2, 2 + len(chunks))
-        }
-    else:
-        assert all(chunk.doc_summary == "" for chunk in chunks)
-        assert all(chunk.chunk_context == "" for chunk in chunks)
+    assert all(chunk.doc_summary == "" for chunk in chunks)
+    assert all(chunk.chunk_context == "" for chunk in chunks)
 
 
 def _contextual_chunks(
@@ -327,17 +329,28 @@ def _invoke_failing_for(flow: LLMFlow) -> Callable[..., AssistantMessage]:
     "flow", [LLMFlow.CONTEXTUAL_RAG_DOC_SUMMARY, LLMFlow.CONTEXTUAL_RAG_CHUNK_CONTEXT]
 )
 @patch("onyx.llm.model_capabilities.GEN_AI_MAX_TOKENS", 4096)
-def test_contextual_rag_raises_when_a_call_fails(
+def test_contextual_rag_unbound_is_refused_before_any_flow(
     embedder: DefaultIndexingEmbedder, flow: LLMFlow
 ) -> None:
-    """A failed summary or chunk-context call fails the document instead of
-    indexing it without context, so the batch handler reports it per document."""
-    with pytest.raises(RuntimeError, match="call failed"):
+    """Unbound contextual RAG is refused before any summary or chunk call.
+
+    The positive path (bound pair, source trust, grant) is covered in
+    tests/external_dependency_unit/db/test_hnydaqd_indexing_egress.py.
+    """
+    del flow  # every flow is refused before its first call
+    invoked: list[str] = []
+
+    def invoke(*_args: Any, **kwargs: Any) -> AssistantMessage:
+        invoked.append(str(kwargs["context"].flow))
+        return AssistantMessage(content=[TextContent(text="llm text")])
+
+    with pytest.raises(ProviderRoutingError):
         _contextual_chunks(
             embedder,
-            _invoke_failing_for(flow),
+            invoke,
             "A sentence to fill the document. " * 2000,
         )
+    assert invoked == []
 
 
 def _failed_ids(result: IndexingPipelineResult) -> list[str]:
@@ -1055,7 +1068,7 @@ def test_run_pipeline_owns_llm_enrichment_trace() -> None:
             document_index=MagicMock(),
             db_session=MagicMock(),
             tenant_id="tenant",
-            adapter=MagicMock(),
+            adapter=MagicMock(connector_id=None, credential_id=None),
             chunker=MagicMock(),
         )
 
@@ -1145,7 +1158,7 @@ def test_unavailable_vision_llm_does_not_enable_spend_gate() -> None:
             document_index=MagicMock(),
             db_session=MagicMock(),
             tenant_id="tenant",
-            adapter=MagicMock(),
+            adapter=MagicMock(connector_id=None, credential_id=None),
             chunker=MagicMock(),
         )
 
@@ -1378,6 +1391,40 @@ class TestProcessImageSections:
         ):
             return process_image_sections(documents)
 
+    def _assert_refused(
+        self,
+        documents: list[Document],
+        image_map: dict[str, bytes],
+        summarize_side_effect: Any = None,
+    ) -> None:
+        """Unbound image sections are refused before any summary request.
+
+        Order-preservation with a bound, trusted, granted pair is covered in
+        tests/external_dependency_unit/db/test_hnydaqd_indexing_egress.py.
+        """
+        summarize = MagicMock(
+            side_effect=summarize_side_effect
+            or (lambda **kwargs: f"summary-of-{kwargs['context_name']}")
+        )
+        with (
+            patch(
+                f"{_PATCH_PREFIX}.get_image_extraction_and_analysis_enabled",
+                return_value=True,
+            ),
+            patch(
+                f"{_PATCH_PREFIX}.get_default_llm_with_vision",
+                return_value=MagicMock(),
+            ),
+            patch(
+                f"{_PATCH_PREFIX}.get_default_file_store",
+                return_value=_mock_file_store(image_map),
+            ),
+            patch(f"{_PATCH_PREFIX}.summarize_image_with_error_handling", summarize),
+            pytest.raises(ProviderRoutingError),
+        ):
+            process_image_sections(documents)
+        summarize.assert_not_called()
+
     def test_file_backed_tabular_preserved_with_llm(self) -> None:
         """A file-backed TabularSection keeps its csv_file_id through the
         image-processing rebuild (vision-LLM path)."""
@@ -1416,17 +1463,7 @@ class TestProcessImageSections:
             ],
         )
         image_map = {"img-A": b"aa", "img-B": b"bb"}
-        result = self._run([doc], image_map)
-
-        sections = result[0].processed_sections
-        assert len(sections) == 5
-        assert sections[0].text == "text-0"
-        assert sections[1].text == "summary-of-img-A"
-        assert sections[1].image_file_id == "img-A"
-        assert sections[2].text == "text-2"
-        assert sections[3].text == "summary-of-img-B"
-        assert sections[3].image_file_id == "img-B"
-        assert sections[4].text == "text-4"
+        self._assert_refused([doc], image_map)
 
     def test_multiple_documents_preserve_order(self) -> None:
         """Each document's sections must be independent and correctly ordered."""
@@ -1446,18 +1483,7 @@ class TestProcessImageSections:
             ],
         )
         image_map = {"img-1": b"a", "img-2": b"b", "img-3": b"c"}
-        result = self._run([doc1, doc2], image_map)
-
-        s1 = result[0].processed_sections
-        assert len(s1) == 3
-        assert s1[0].text == "summary-of-img-1"
-        assert s1[1].text == "middle"
-        assert s1[2].text == "summary-of-img-2"
-
-        s2 = result[1].processed_sections
-        assert len(s2) == 2
-        assert s2[0].text == "start"
-        assert s2[1].text == "summary-of-img-3"
+        self._assert_refused([doc1, doc2], image_map)
 
     def test_ordering_under_varied_latency(self) -> None:
         """Simulate threads finishing in random order — results must still
@@ -1477,14 +1503,7 @@ class TestProcessImageSections:
             time.sleep(random.uniform(0.001, 0.02))
             return f"summary-of-{kwargs['context_name']}"
 
-        result = self._run([doc], image_map, summarize_side_effect=_slow_summarize)
-
-        ps = result[0].processed_sections
-        assert len(ps) == num_images * 2
-        for i in range(num_images):
-            assert ps[i * 2].text == f"text-{i}"
-            assert ps[i * 2 + 1].text == f"summary-of-img-{i}"
-            assert ps[i * 2 + 1].image_file_id == f"img-{i}"
+        self._assert_refused([doc], image_map, summarize_side_effect=_slow_summarize)
 
     def test_text_only_document_unchanged(self) -> None:
         doc = _make_image_doc(
@@ -1513,13 +1532,7 @@ class TestProcessImageSections:
             ],
         )
         image_map = {"exists": b"data"}
-        result = self._run([doc], image_map)
-
-        sections = result[0].processed_sections
-        assert len(sections) == 3
-        assert sections[0].text == "summary-of-exists"
-        assert sections[1].text == "[Image could not be processed]"
-        assert sections[2].text == "after"
+        self._assert_refused([doc], image_map)
 
     def test_summarization_failure_does_not_corrupt_order(self) -> None:
         """If one summarization fails, other sections must be unaffected."""
@@ -1538,14 +1551,7 @@ class TestProcessImageSections:
                 raise ValueError("boom")
             return f"summary-of-{kwargs['context_name']}"
 
-        result = self._run([doc], image_map, summarize_side_effect=_sometimes_fail)
-
-        sections = result[0].processed_sections
-        assert len(sections) == 3
-        assert sections[0].text == "summary-of-ok"
-        # allow_failures=True → None result → fallback text
-        assert sections[1].text == "[Error processing image]"
-        assert sections[2].text == "summary-of-ok2"
+        self._assert_refused([doc], image_map, summarize_side_effect=_sometimes_fail)
 
 
 # ---------------------------------------------------------------------------
@@ -2086,7 +2092,7 @@ def test_pipeline_configures_from_the_written_settings() -> None:
             document_index=MagicMock(),
             db_session=MagicMock(),
             tenant_id="tenant",
-            adapter=MagicMock(),
+            adapter=MagicMock(connector_id=None, credential_id=None),
             chunker=MagicMock(),
         )
     assert lookup.call_args.args[1] == 7

@@ -4,6 +4,7 @@ Unverified until the external-dependency PostgreSQL run passes. Each test commit
 its own setup, so every test uses fresh provider names and endpoints.
 """
 
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
@@ -26,10 +27,15 @@ from onyx.db.models import (
     HnydaqdTrustAudit,
     User,
 )
-from onyx.tools.hnydaqd_tool_gate import hnydaqd_external_tool_blocked
+from onyx.tools.hnydaqd_egress_guard import hnydaqd_external_tool_blocked
 from tests.external_dependency_unit.conftest import create_test_user
 
 _GATE_ENV = "HNYDAQD_RETRIEVAL_GATE"
+
+
+def _future_expiry() -> datetime:
+    """Return an expiry 30 days ahead, well inside the allowed lifetime."""
+    return datetime.now(timezone.utc) + timedelta(days=30)
 
 
 @pytest.fixture(autouse=True)
@@ -77,6 +83,7 @@ def _grant(
         purpose=purpose,
         max_level=max_level,
         reason="tool destination test",
+        expires_at=_future_expiry(),
     )
     db_session.commit()
 

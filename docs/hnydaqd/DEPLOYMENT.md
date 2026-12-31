@@ -51,10 +51,13 @@ redirect target. It does not prove the network is safe.
   them, even for owners.
 - External tools (web search, MCP, custom OpenAPI, image generation) stay in a
   turn only with an active destination grant of purpose `tool` for each of their
-  destinations. Provider names and labels grant nothing. Web fetch and the Onyx
-  web crawler have no fixed destination, so they stay off. This release has no
-  admin API or UI for `tool` grants. An operator creates them through the
-  destination authorization service.
+  destinations. Provider names and labels grant nothing. Each grant needs an
+  expiry (at most 366 days ahead). Web fetch and the dynamic web crawler have no
+  fixed destination, so they stay off. Grants are managed through
+  `POST /hnydaqd/destination-authorizations` and
+  `POST /hnydaqd/destination-authorizations/revoke` by an actor with
+  `HNYDAQD_DESTINATION_AUTH_MANAGE`. Apply migrations to one head with
+  `alembic upgrade head` after the merge revision `e8b3c1a04d27`.
 - `HNYDAQD_ENTERPRISE_SAFE_LLM_PROVIDERS` no longer raises the LLM ceiling to
   CONFIDENTIAL. Retrieval has no destination-grant check, so a label cannot
   carry that ceiling safely.

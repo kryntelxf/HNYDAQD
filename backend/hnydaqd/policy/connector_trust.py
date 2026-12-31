@@ -17,6 +17,7 @@ Egress needs both provider clearance and destination authorization.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from enum import Enum
 
 from hnydaqd.config import ClassificationLevel
@@ -202,6 +203,7 @@ class DestinationGrant:
     purpose: DestinationPurpose
     max_level: object
     active: bool
+    expires_at: datetime | None = None
 
 
 def destination_permits(
@@ -210,15 +212,21 @@ def destination_permits(
     request: DestinationRequest,
     grant: DestinationGrant | None,
     provider_clearance: object,
+    now: datetime,
 ) -> bool:
     """Return True only when every check passes. Any doubt denies.
 
-    Checks: the grant exists and is active; tenant, provider, endpoint, and
-    purpose all match; the level fits the grant maximum; the level fits the
-    provider clearance.
+    Checks: the grant exists, is active and not expired at ``now``; tenant,
+    provider, endpoint, and purpose all match; the level fits the grant maximum;
+    the level fits the provider clearance. ``now`` must be timezone-aware.
     """
     if grant is None or not grant.active:
         return False
+    if grant.expires_at is not None:
+        if now.tzinfo is None or grant.expires_at.tzinfo is None:
+            return False
+        if now >= grant.expires_at:
+            return False
     if (
         grant.tenant_id != request.tenant_id
         or grant.provider != request.provider

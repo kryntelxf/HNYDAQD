@@ -7,9 +7,10 @@ persist across tests; every test uses fresh provider names and connector pairs.
 
 import os
 from collections.abc import Generator
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import cast
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 import pytest
@@ -25,7 +26,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from onyx.configs.constants import DocumentSource
-from onyx.connectors.models import Document
+from onyx.connectors.models import Document, ImageSection, TextSection
 from onyx.db.enums import (
     AccessType,
     ConnectorCredentialPairStatus,
@@ -51,6 +52,7 @@ from onyx.indexing.hnydaqd_egress import (
     assert_indexing_llm_allowed,
     bind_indexing_cc_pair,
 )
+from onyx.indexing.indexing_pipeline import process_image_sections
 from onyx.indexing.models import DocAwareChunk
 from onyx.llm.interfaces import LLM
 from onyx.natural_language_processing.search_nlp_models import EmbeddingModel
@@ -60,6 +62,11 @@ from tests.external_dependency_unit.conftest import create_test_user
 _CEILING_TARGET = "hnydaqd.policy.connector_trust.SOURCE_TRUST_CEILINGS"
 _PRIVATE_ENV = "HNYDAQD_PRIVATE_EMBEDDING_PROVIDERS"
 _TRUST_OPERATION = "connector_trust.policy_violation"
+
+
+def _future_expiry() -> datetime:
+    """Return an expiry 30 days ahead, well inside the allowed lifetime."""
+    return datetime.now(timezone.utc) + timedelta(days=30)
 
 
 @pytest.fixture
@@ -168,6 +175,7 @@ def _commit_grant(
         purpose=purpose,
         max_level=max_level,
         reason="egress test",
+        expires_at=_future_expiry(),
     )
     db_session.commit()
 
@@ -468,7 +476,18 @@ class _RecordingEmbeddingModel:
         return []
 
 
-def _embedder(endpoint: str, model: _RecordingEmbeddingModel) -> DefaultIndexingEmbedder:
+class _VectorEmbeddingModel(_RecordingEmbeddingModel):
+    """Recording model that returns one vector per input text."""
+
+    def encode(self, **kwargs: object) -> list[list[float]]:
+        self.calls += 1
+        texts = cast(list[str], kwargs["texts"])
+        return [[0.1, 0.2] for _ in texts]
+
+
+def _embedder(
+    endpoint: str, model: _RecordingEmbeddingModel
+) -> DefaultIndexingEmbedder:
     """Real embedder method, without __init__ (which would build a model client)."""
     embedder = object.__new__(DefaultIndexingEmbedder)
     embedder.provider_type = EmbeddingProvider.OPENAI
@@ -520,3 +539,115 @@ def test_embedder_refuses_unbound_source_before_model(db_session: Session) -> No
         embedder.embed_chunks([_chunk("PUBLIC")])
 
     assert model.calls == 0
+
+
+@pytest.mark.usefixtures("tenant_context", "ceilings")
+def test_embedder_embeds_bound_source_with_trust_and_grant(db_session: Session) -> None:
+    """Positive path: real binding, source trust, and destination grant all present."""
+    holder = _holder(db_session)
+    pair = _cc_pair(db_session)
+    endpoint = f"https://{uuid4().hex}.example.test"
+    _commit_trust(db_session, holder, pair.id, "INTERNAL")
+    _commit_grant(
+        db_session,
+        holder,
+        provider=EmbeddingProvider.OPENAI.value,
+        endpoint=endpoint,
+        purpose=DestinationPurpose.EMBEDDING,
+        max_level="INTERNAL",
+    )
+    model = _VectorEmbeddingModel()
+    embedder = _embedder(endpoint, model)
+
+    with bind_indexing_cc_pair(pair.id):
+        result = embedder.embed_chunks([_chunk("PUBLIC")])
+
+    assert len(result) == 1
+    assert model.calls == 1
+
+
+_PIPELINE = "onyx.indexing.indexing_pipeline"
+
+
+def _file_store(file_ids: list[str]) -> MagicMock:
+    """Fake file store that serves the given image ids."""
+    store = MagicMock()
+
+    def _read_file_record(file_id: str) -> MagicMock | None:
+        if file_id not in file_ids:
+            return None
+        record = MagicMock()
+        record.display_name = file_id
+        return record
+
+    store.read_file_record = _read_file_record
+    store.read_file.side_effect = lambda _file_id: MagicMock(
+        read=MagicMock(return_value=b"image-bytes")
+    )
+    return store
+
+
+@pytest.mark.usefixtures("tenant_context", "ceilings")
+def test_image_summaries_keep_section_order_with_binding_trust_and_grant(
+    db_session: Session,
+) -> None:
+    """Positive path: real binding, source trust, and generation grant all present."""
+    holder = _holder(db_session)
+    pair = _cc_pair(db_session)
+    endpoint = f"https://{uuid4().hex}.example.test"
+    _commit_trust(db_session, holder, pair.id, "INTERNAL")
+    _commit_grant(
+        db_session,
+        holder,
+        provider="openai",
+        endpoint=endpoint,
+        purpose=DestinationPurpose.GENERATION,
+        max_level="INTERNAL",
+    )
+    document = Document(
+        id=f"ordered-{uuid4().hex[:8]}",
+        title="Ordered",
+        semantic_identifier="Ordered",
+        source=DocumentSource.FILE,
+        sections=[
+            TextSection(text="text-0", link=None),
+            ImageSection(image_file_id="img-A"),
+            TextSection(text="text-2", link=None),
+            ImageSection(image_file_id="img-B"),
+            TextSection(text="text-4", link=None),
+        ],
+        metadata={
+            HNYDAQD_MANAGED_METADATA_KEY: HNYDAQD_MANAGED_VALUE,
+            HNYDAQD_CLASSIFICATION_METADATA_KEY: "PUBLIC",
+        },
+    )
+
+    with (
+        patch(
+            f"{_PIPELINE}.get_image_extraction_and_analysis_enabled",
+            return_value=True,
+        ),
+        patch(
+            f"{_PIPELINE}.get_default_llm_with_vision",
+            return_value=_llm("openai", endpoint),
+        ),
+        patch(
+            f"{_PIPELINE}.get_default_file_store",
+            return_value=_file_store(["img-A", "img-B"]),
+        ),
+        patch(
+            f"{_PIPELINE}.summarize_image_with_error_handling",
+            side_effect=lambda **kwargs: f"summary-of-{kwargs['context_name']}",
+        ),
+        bind_indexing_cc_pair(pair.id),
+    ):
+        result = process_image_sections([document])
+
+    texts = [section.text for section in result[0].processed_sections]
+    assert texts == [
+        "text-0",
+        "summary-of-img-A",
+        "text-2",
+        "summary-of-img-B",
+        "text-4",
+    ]

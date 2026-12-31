@@ -289,8 +289,11 @@ def _construct_tools_impl(
     # its destinations. Each tool's branch below resolves its own destinations.
     from hnydaqd.policy.egress import external_in_code_tool_names
 
-    from onyx.tools.hnydaqd_tool_gate import (
+    from onyx.tools.hnydaqd_egress_guard import (
+        build_tool_egress_guard,
         hnydaqd_external_tool_blocked,
+    )
+    from onyx.tools.hnydaqd_tool_gate import (
         image_generation_destinations,
         mcp_destinations,
         openapi_destinations,
@@ -320,14 +323,25 @@ def _construct_tools_impl(
 
         # HNYDAQD: custom OpenAPI tools talk to third parties. MCP servers are checked
         # after their server row loads.
-        if db_tool_model.openapi_schema and hnydaqd_external_tool_blocked(
-            db_session,
-            user_id=hny_user_id,
-            llm_provider=hny_llm_provider,
-            tool_label=db_tool_model.name,
-            destinations=openapi_destinations(db_tool_model.openapi_schema),
-        ):
-            continue
+        hny_openapi_guard = None
+        if db_tool_model.openapi_schema:
+            hny_openapi_destinations = openapi_destinations(
+                db_tool_model.openapi_schema
+            )
+            if hnydaqd_external_tool_blocked(
+                db_session,
+                user_id=hny_user_id,
+                llm_provider=hny_llm_provider,
+                tool_label=db_tool_model.name,
+                destinations=hny_openapi_destinations,
+            ):
+                continue
+            hny_openapi_guard = build_tool_egress_guard(
+                user_id=hny_user_id,
+                llm_provider=hny_llm_provider,
+                tool_label=db_tool_model.name,
+                destinations=hny_openapi_destinations,
+            )
 
         if db_tool_model.in_code_tool_id:
             tool_cls = get_built_in_tool_by_id(db_tool_model.in_code_tool_id)
@@ -380,17 +394,24 @@ def _construct_tools_impl(
                 img_generation_llm_config = _get_image_generation_config(
                     llm, db_session
                 )
+                hny_image_destinations = image_generation_destinations(
+                    img_generation_llm_config.model_provider,
+                    img_generation_llm_config.api_base,
+                )
                 if hnydaqd_external_tool_blocked(
                     db_session,
                     user_id=hny_user_id,
                     llm_provider=hny_llm_provider,
                     tool_label=tool_cls.__name__,
-                    destinations=image_generation_destinations(
-                        img_generation_llm_config.model_provider,
-                        img_generation_llm_config.api_base,
-                    ),
+                    destinations=hny_image_destinations,
                 ):
                     continue
+                hny_image_guard = build_tool_egress_guard(
+                    user_id=hny_user_id,
+                    llm_provider=hny_llm_provider,
+                    tool_label=tool_cls.__name__,
+                    destinations=hny_image_destinations,
+                )
 
                 tool_dict[db_tool_model.id] = [
                     ImageGenerationTool(
@@ -410,22 +431,33 @@ def _construct_tools_impl(
                         chat_session_id=_require_chat_session_id(
                             custom_tool_config, ImageGenerationTool.__name__
                         ),
+                        egress_guard=hny_image_guard,
                     )
                 ]
 
             # Handle Web Search Tool
             elif tool_cls.__name__ == WebSearchTool.__name__:
+                hny_web_search_destinations = web_search_destinations(db_session)
                 if hnydaqd_external_tool_blocked(
                     db_session,
                     user_id=hny_user_id,
                     llm_provider=hny_llm_provider,
                     tool_label=tool_cls.__name__,
-                    destinations=web_search_destinations(db_session),
+                    destinations=hny_web_search_destinations,
                 ):
                     continue
+                hny_web_search_guard = build_tool_egress_guard(
+                    user_id=hny_user_id,
+                    llm_provider=hny_llm_provider,
+                    tool_label=tool_cls.__name__,
+                    destinations=hny_web_search_destinations,
+                )
                 try:
                     tool_dict[db_tool_model.id] = [
-                        WebSearchTool(tool_id=db_tool_model.id)
+                        WebSearchTool(
+                            tool_id=db_tool_model.id,
+                            egress_guard=hny_web_search_guard,
+                        )
                     ]
                 except ValueError as e:
                     logger.error("Failed to initialize Internet Search Tool: %s", e)
@@ -459,6 +491,12 @@ def _construct_tools_impl(
                     tool_dict[db_tool_model.id] = [
                         OpenURLTool(
                             tool_id=db_tool_model.id,
+                            egress_guard=build_tool_egress_guard(
+                                user_id=hny_user_id,
+                                llm_provider=hny_llm_provider,
+                                tool_label=tool_cls.__name__,
+                                destinations=[None],
+                            ),
                             document_index=document_index,
                             user=user,
                             web_fetch_disabled=web_fetch_disabled,
@@ -550,6 +588,7 @@ def _construct_tools_impl(
             tool_dict[db_tool_model.id] = cast(
                 list[Tool],
                 build_custom_tools_from_openapi_schema_and_headers(
+                    egress_guard=hny_openapi_guard,
                     tool_id=db_tool_model.id,
                     openapi_schema=db_tool_model.openapi_schema,
                     dynamic_schema_info=DynamicSchemaInfo(
@@ -591,14 +630,21 @@ def _construct_tools_impl(
                 continue
 
             # HNYDAQD: MCP servers talk to third parties. Check the granted destination.
+            hny_mcp_destinations = mcp_destinations(mcp_server.server_url)
             if hnydaqd_external_tool_blocked(
                 db_session,
                 user_id=hny_user_id,
                 llm_provider=hny_llm_provider,
                 tool_label=db_tool_model.name,
-                destinations=mcp_destinations(mcp_server.server_url),
+                destinations=hny_mcp_destinations,
             ):
                 continue
+            hny_mcp_guard = build_tool_egress_guard(
+                user_id=hny_user_id,
+                llm_provider=hny_llm_provider,
+                tool_label=db_tool_model.name,
+                destinations=hny_mcp_destinations,
+            )
 
             try:
                 mcp_credentials = resolve_mcp_credentials(mcp_server, user, db_session)
@@ -657,6 +703,7 @@ def _construct_tools_impl(
                     )
                     if policy == ActionPolicy.ASK and ask_for_approval
                     else None,
+                    egress_guard=hny_mcp_guard,
                 )
                 server_tools[saved_tool.id] = mcp_tool
 

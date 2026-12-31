@@ -11,6 +11,7 @@ import os
 import secrets
 from collections.abc import Callable, Generator
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Barrier
 from unittest.mock import patch
@@ -69,6 +70,11 @@ _CEILING_PATCH_TARGET = "hnydaqd.policy.connector_trust.SOURCE_TRUST_CEILINGS"
 _MANAGE = Permission.HNYDAQD_CONNECTOR_TRUST_MANAGE
 _READ = Permission.HNYDAQD_CONNECTOR_TRUST_READ
 _DEST = Permission.HNYDAQD_DESTINATION_AUTH_MANAGE
+
+
+def _future_expiry() -> datetime:
+    """Return an expiry 30 days ahead, well inside the allowed lifetime."""
+    return datetime.now(timezone.utc) + timedelta(days=30)
 
 
 @pytest.fixture
@@ -498,6 +504,7 @@ def test_destination_permits_exact_match_only(db_session: Session) -> None:
         purpose=DestinationPurpose.EMBEDDING,
         max_level="INTERNAL",
         reason="approved",
+        expires_at=_future_expiry(),
     )
     db_session.flush()
     tenant = _tenant()
@@ -566,6 +573,7 @@ def test_revoked_and_missing_destination_authorization_deny(
         purpose=DestinationPurpose.EMBEDDING,
         max_level="INTERNAL",
         reason="approved",
+        expires_at=_future_expiry(),
     )
     db_session.flush()
     revoke_destination_authorization__no_commit(
@@ -597,6 +605,7 @@ def test_connector_trust_holder_cannot_set_destination_authorization(
             purpose=DestinationPurpose.EMBEDDING,
             max_level="PUBLIC",
             reason="wrong permission",
+            expires_at=_future_expiry(),
         )
 
 
@@ -615,6 +624,7 @@ def test_audit_rejects_update_and_delete(db_session: Session) -> None:
         purpose=DestinationPurpose.EMBEDDING,
         max_level="PUBLIC",
         reason="audit row",
+        expires_at=_future_expiry(),
     )
     db_session.flush()
     row = _audit_by(db_session, manager)[0]
@@ -674,6 +684,7 @@ def test_full_flow_writes_audit_only_by_insert(db_session: Session) -> None:
             purpose=DestinationPurpose.EMBEDDING,
             max_level="PUBLIC",
             reason="flow",
+            expires_at=_future_expiry(),
         )
         db_session.flush()
     finally:
@@ -1021,6 +1032,7 @@ def test_destination_request_from_other_tenant_is_denied_and_audited(
         purpose=DestinationPurpose.EMBEDDING,
         max_level="PUBLIC",
         reason="tenant check",
+        expires_at=_future_expiry(),
     )
     db_session.flush()
     foreign = DestinationRequest(

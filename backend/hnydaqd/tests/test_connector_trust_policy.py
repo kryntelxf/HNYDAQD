@@ -1,5 +1,7 @@
 """Unit tests for connector trust and destination authorization rules (pure)."""
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
 
 from hnydaqd.config import ClassificationLevel as L
@@ -8,7 +10,6 @@ from hnydaqd.policy.connector_trust import (
     DestinationGrant,
     DestinationPurpose,
     DestinationRequest,
-    destination_permits,
     effective_document_level,
     is_within,
     parse_level,
@@ -17,6 +18,15 @@ from hnydaqd.policy.connector_trust import (
     strictest,
     trusted_source_max,
 )
+from hnydaqd.policy.connector_trust import destination_permits as _destination_permits
+
+NOW = datetime(2026, 12, 31, 12, 0, tzinfo=timezone.utc)
+
+
+def destination_permits(level: object, **kwargs: object) -> bool:
+    """Call the pure check at a fixed clock so expiry tests are deterministic."""
+    return _destination_permits(level, now=NOW, **kwargs)  # type: ignore[arg-type]
+
 
 REQUEST = DestinationRequest(
     tenant_id="tenant_a",
@@ -318,3 +328,38 @@ def test_trust_never_raises_document_classification_without_document_level() -> 
         source_type_matches=True,
     )
     assert result is L.RAW_SECRET
+
+
+def test_grant_before_expiry_is_permitted() -> None:
+    grant = _grant(expires_at=NOW + timedelta(seconds=1))
+    assert destination_permits(
+        "PUBLIC", request=REQUEST, grant=grant, provider_clearance="INTERNAL"
+    )
+
+
+@pytest.mark.parametrize("expires_at", [NOW, NOW - timedelta(days=1)])
+def test_expired_grant_denies(expires_at: datetime) -> None:
+    assert not destination_permits(
+        "PUBLIC",
+        request=REQUEST,
+        grant=_grant(expires_at=expires_at),
+        provider_clearance="INTERNAL",
+    )
+
+
+def test_naive_expiry_or_naive_clock_denies() -> None:
+    naive = datetime(2030, 1, 1)
+    assert not destination_permits(
+        "PUBLIC",
+        request=REQUEST,
+        grant=_grant(expires_at=naive),
+        provider_clearance="INTERNAL",
+    )
+    assert not _destination_permits(
+        "PUBLIC",
+        request=REQUEST,
+        grant=_grant(expires_at=NOW + timedelta(days=1)),
+        provider_clearance="INTERNAL",
+        now=naive,
+    )
+

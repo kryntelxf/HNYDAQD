@@ -5,6 +5,8 @@ with purpose TOOL. Each test names one way a grant can fail. A grant that passes
 must match tenant, provider, endpoint, purpose, level, and clearance together.
 """
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
 
 from hnydaqd.config import ClassificationLevel
@@ -12,8 +14,8 @@ from hnydaqd.policy.connector_trust import (
     DestinationGrant,
     DestinationPurpose,
     DestinationRequest,
-    destination_permits,
 )
+from hnydaqd.policy.connector_trust import destination_permits as _destination_permits
 from hnydaqd.policy.egress import tool_egress_ceiling
 from hnydaqd.policy.tool_destination import (
     TOOL_PROVIDER_CLEARANCE,
@@ -49,6 +51,14 @@ def _grant(**overrides: object) -> DestinationGrant:
     return DestinationGrant(**values)  # type: ignore[arg-type]
 
 
+NOW = datetime(2026, 12, 31, 12, 0, tzinfo=timezone.utc)
+
+
+def destination_permits(level: object, **kwargs: object) -> bool:
+    """Call the pure check at a fixed clock so expiry is deterministic."""
+    return _destination_permits(level, now=NOW, **kwargs)  # type: ignore[arg-type]
+
+
 def _permits(
     grant: DestinationGrant | None,
     *,
@@ -61,6 +71,15 @@ def _permits(
         grant=grant,
         provider_clearance=TOOL_PROVIDER_CLEARANCE.value,
     )
+
+
+@pytest.mark.parametrize("expires_at", [NOW, NOW - timedelta(seconds=1)])
+def test_expired_tool_grant_denies(expires_at: datetime) -> None:
+    assert _permits(_grant(expires_at=expires_at)) is False
+
+
+def test_unexpired_tool_grant_permits() -> None:
+    assert _permits(_grant(expires_at=NOW + timedelta(seconds=1))) is True
 
 
 # Approved, denied, missing, revoked, and cross-tenant decisions.

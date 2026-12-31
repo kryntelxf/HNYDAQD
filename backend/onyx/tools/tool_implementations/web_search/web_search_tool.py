@@ -11,6 +11,11 @@ from onyx.db.engine.sql_engine import get_session_with_current_tenant
 from onyx.db.web_search import fetch_active_web_search_provider
 from onyx.llm.models import ToolDefinition, ToolResult
 from onyx.tools.constants import WEB_SEARCH_TOOL_NAME
+from onyx.tools.hnydaqd_egress_guard import (
+    ToolEgressDenied,
+    ToolEgressGuard,
+    recheck_tool_egress,
+)
 from onyx.tools.interface import (
     CITATIONS_PER_TOOL_CALL,
     Tool,
@@ -48,6 +53,8 @@ from shared_configs.enums import WebSearchProviderType
 logger = setup_logger()
 
 
+
+
 class WebSearchTool(Tool):
     merge_list_argument = "queries"
 
@@ -55,8 +62,13 @@ class WebSearchTool(Tool):
     DESCRIPTION = "Search the web for information."
     DISPLAY_NAME = "Web Search"
 
-    def __init__(self, tool_id: int) -> None:
+    def __init__(
+        self,
+        tool_id: int,
+        egress_guard: ToolEgressGuard | None = None,
+    ) -> None:
         self._id = tool_id
+        self._egress_guard = egress_guard
 
         # Get web search provider from database
         with get_session_with_current_tenant() as db_session:
@@ -151,6 +163,14 @@ class WebSearchTool(Tool):
             return (None, error_msg)
 
     def _run(self, invocation: ToolInvocation, context: ToolContext) -> ToolResult:
+        # HNYDAQD: recheck the grant before credentials or payload leave.
+        try:
+            recheck_tool_egress(self._egress_guard)
+        except ToolEgressDenied:
+            raise ToolCallException(
+                message="This web search tool is not authorized to send queries to its provider.",
+                llm_facing_message="This web search tool is not authorized to send queries to its provider.",
+            )
         queries = parse_tool_arguments(WebSearchArguments, invocation.arguments).queries
 
         invocation.update(
