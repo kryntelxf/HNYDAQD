@@ -299,7 +299,12 @@ def test_discovery_blocks_metadata_network_hops_without_exposing_internal_url(
     expected = "metadata_missing" if hop == "redirect" else "unreachable"
     assert result.status == expected
     assert result.supports_automatic_registration is None
-    assert requests == ["https://8.8.8.8/mcp"]
+    assert requests[0] == "https://8.8.8.8/mcp"
+    if hop == "challenge":
+        assert requests == ["https://8.8.8.8/mcp"]
+    else:
+        # Well-known probes on the granted host still run. The metadata address does not.
+        assert all(url.startswith("https://8.8.8.8/") for url in requests)
     assert blocked_url not in result.model_dump_json()
 
 

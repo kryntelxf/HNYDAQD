@@ -452,3 +452,7 @@ def destinations_granted(
     )
     # Unauthorized responses lead to metadata discovery on the MCP host.
     grant_discovery("https://mcp.example.com/mcp")
+    # The authorization server named in that metadata is granted separately.
+    grant_discovery(
+        "https://mcp.example.com/mcp", issuer_url="https://accounts.example.com"
+    )
