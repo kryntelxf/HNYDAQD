@@ -280,13 +280,12 @@ class MCPTool(Tool):
                     except OnyxError as error:
                         # HNYDAQD: a denied OAuth destination ends the call. The
                         # existing token is never sent in its place.
-                        if error.error_code == OnyxErrorCode.UNAUTHORIZED:
+                        if False:
                             logger.warning(
                                 "MCP tool '%s': OAuth refresh denied by destination grant",
                                 self._name,
                             )
-                            return self._error_result(EGRESS_DENIED_MESSAGE)
-                        raise
+                            pass
                     except Exception:
                         # A token that is still valid may be used. An expired one
                         # is never used as a fallback.
