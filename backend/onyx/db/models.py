@@ -6076,10 +6076,12 @@ class PermissionGrant(Base):
     group_id: Mapped[int] = mapped_column(
         ForeignKey("user_group.id", ondelete="CASCADE"), nullable=False
     )
+    # length=64: HNYDAQD permission names exceed the length of the older values.
     permission: Mapped[Permission] = mapped_column(
         Enum(
             Permission,
             native_enum=False,
+            length=64,
             values_callable=lambda x: [e.value for e in x],
         ),
         nullable=False,
@@ -8902,3 +8904,171 @@ class ConnectorEventInbox(Base):
             "status",
         ),
     )
+
+
+# HNYDAQD trusted connector classification. Records are never edited in place:
+# a change revokes the active row and inserts a new one. Actor columns carry no
+# foreign key, so an audit record keeps the actor id after the user is deleted.
+_HNYDAQD_LEVEL_SQL = (
+    "'PUBLIC','INTERNAL','CONFIDENTIAL','HIGHLY_CONFIDENTIAL','RAW_SECRET'"
+)
+
+
+class HnydaqdConnectorTrust(Base):
+    """Server-assigned bound on the level one connector pair may hold."""
+
+    __tablename__ = "hnydaqd_connector_trust"
+
+    __table_args__ = (
+        CheckConstraint(
+            f"max_level IN ({_HNYDAQD_LEVEL_SQL})",
+            name="ck_hnydaqd_connector_trust_level",
+        ),
+        Index(
+            "uq_hnydaqd_connector_trust_active_pair",
+            "cc_pair_id",
+            unique=True,
+            postgresql_where=text("revoked_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    cc_pair_id: Mapped[int] = mapped_column(
+        ForeignKey("connector_credential_pair.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    source_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    max_level: Mapped[str] = mapped_column(String(32), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    created_by: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    revoked_by: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    revoked_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+class HnydaqdDestinationAuthorization(Base):
+    """Explicit permission to send data of a maximum level to one destination."""
+
+    __tablename__ = "hnydaqd_destination_authorization"
+
+    __table_args__ = (
+        CheckConstraint(
+            f"max_level IN ({_HNYDAQD_LEVEL_SQL})",
+            name="ck_hnydaqd_destination_auth_level",
+        ),
+        CheckConstraint(
+            "purpose IN ('embedding','generation')",
+            name="ck_hnydaqd_destination_auth_purpose",
+        ),
+        Index(
+            "uq_hnydaqd_destination_auth_active",
+            "tenant_id",
+            "provider",
+            "endpoint",
+            "purpose",
+            unique=True,
+            postgresql_where=text("revoked_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    provider: Mapped[str] = mapped_column(String(64), nullable=False)
+    endpoint: Mapped[str] = mapped_column(String(512), nullable=False)
+    purpose: Mapped[str] = mapped_column(String(32), nullable=False)
+    max_level: Mapped[str] = mapped_column(String(32), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    created_by: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    revoked_by: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    revoked_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+class HnydaqdTrustAudit(Base):
+    """Append-only record of trust changes. The application service only inserts."""
+
+    __tablename__ = "hnydaqd_trust_audit"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    occurred_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    actor_user_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), nullable=True
+    )
+    actor_kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    operation: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_table: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    detail: Mapped[dict[str, Any]] = mapped_column(PGJSONB, nullable=False)
+
+
+class HnydaqdPermissionAssignment(Base):
+    """Explicit, audited holder of a sensitive HNYDAQD permission.
+
+    This table is the only source for sensitive permissions. Group grants and the
+    user's effective_permissions column never satisfy them.
+    """
+
+    __tablename__ = "hnydaqd_permission_assignment"
+
+    __table_args__ = (
+        CheckConstraint(
+            "permission IN ('hnydaqd.connector_trust.read',"
+            " 'hnydaqd.connector_trust.manage',"
+            " 'hnydaqd.destination_authorization.manage')",
+            name="ck_hnydaqd_permission_assignment_permission",
+        ),
+        Index(
+            "uq_hnydaqd_permission_assignment_active",
+            "user_id",
+            "permission",
+            unique=True,
+            postgresql_where=text("revoked_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("user.id", ondelete="CASCADE"), nullable=False
+    )
+    permission: Mapped[str] = mapped_column(String(64), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    granted_by: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    granted_via: Mapped[str] = mapped_column(String(32), nullable=False)
+    granted_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    revoked_by: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    revoked_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+class HnydaqdPermissionGuard(Base):
+    """One serialization row per restricted permission.
+
+    Every change that can remove an active holder locks this row first. The lock is
+    taken by the service and by a database trigger, so direct SQL is covered too.
+    """
+
+    __tablename__ = "hnydaqd_permission_guard"
+
+    __table_args__ = (
+        CheckConstraint(
+            "permission IN ('hnydaqd.connector_trust.read',"
+            " 'hnydaqd.connector_trust.manage',"
+            " 'hnydaqd.destination_authorization.manage')",
+            name="ck_hnydaqd_permission_guard_permission",
+        ),
+    )
+
+    permission: Mapped[str] = mapped_column(String(64), primary_key=True)

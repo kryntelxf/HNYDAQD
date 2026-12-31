@@ -11,12 +11,20 @@ from collections import defaultdict
 from collections.abc import Iterable
 from uuid import UUID
 
+from hnydaqd.policy.connector_trust import RESTRICTED_PERMISSION_VALUES
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from onyx.db.enums import AccountType, Permission
 from onyx.db.models import PermissionGrant, User, User__UserGroup
 from onyx.utils.logger import setup_logger
+
+# Sensitive HNYDAQD permissions. Group grants never produce them; see
+# hnydaqd_permission_assignment for the only accepted path.
+RESTRICTED_GRANT_PERMISSIONS: list[Permission] = [
+    Permission(value) for value in sorted(RESTRICTED_PERMISSION_VALUES)
+]
+
 
 logger = setup_logger()
 
@@ -91,6 +99,8 @@ def recompute_user_permissions__no_commit(
         .where(
             User__UserGroup.user_id.in_(uid_list),
             PermissionGrant.is_deleted.is_(False),
+            # HNYDAQD sensitive permissions are never derived from group grants.
+            PermissionGrant.permission.not_in(RESTRICTED_GRANT_PERMISSIONS),
         )
     ).all()
 

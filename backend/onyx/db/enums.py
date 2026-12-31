@@ -802,6 +802,13 @@ class Permission(str, PyEnum):
     # identity may use. PAT-only; never granted to a group/user.
     CRAFT_SANDBOX = "craft_sandbox"
 
+    # HNYDAQD connector trust. Checked against explicit grants only: the admin
+    # override does not satisfy them. Read and manage are separate, and none
+    # implies another.
+    HNYDAQD_CONNECTOR_TRUST_READ = "hnydaqd.connector_trust.read"
+    HNYDAQD_CONNECTOR_TRUST_MANAGE = "hnydaqd.connector_trust.manage"
+    HNYDAQD_DESTINATION_AUTH_MANAGE = "hnydaqd.destination_authorization.manage"
+
     # Override — any permission check passes
     FULL_ADMIN_PANEL_ACCESS = "admin"
 
