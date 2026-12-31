@@ -16,6 +16,11 @@ import { join } from "node:path";
 
 // The raw route makes no LLM call, so it is the only route fast enough for the prefetch budget.
 const SEARCH_PATH = "/api/search/raw";
+// The results enter Claude Code's model context, which is an external provider.
+// The server caps a declared client at PUBLIC. "mcp" is the only client identity
+// the server defines (CLIENT_MCP in hnydaqd/policy/onyx_gate.py); any non-empty value gets the same cap.
+const CLIENT_HEADER = "X-HNYDAQD-Client";
+const CLIENT_IDENTITY = "mcp";
 const SEARCH_TIMEOUT_MS = 3_000;
 // /api/search/raw rejects longer queries.
 const MAX_QUERY_CHARS = 2048;
@@ -235,6 +240,7 @@ async function search(
       headers: {
         Authorization: `Bearer ${target.token}`,
         "Content-Type": "application/json",
+        [CLIENT_HEADER]: CLIENT_IDENTITY,
       },
       // No neighboring chunks: the excerpt should show the matched section.
       body: JSON.stringify({ query, context_chunks: 0 }),
