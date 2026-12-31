@@ -120,6 +120,30 @@ def _record_rejection(
     logged, because it could contain sensitive data.
     """
     del db_session  # The audit write never uses the caller's session.
+    _record_audit_event(
+        actor_id=actor_id,
+        actor_kind=actor_kind,
+        operation=operation,
+        target_table=target_table,
+        target_id=target_id,
+        detail=detail,
+    )
+
+
+def _record_audit_event(
+    *,
+    actor_id: UUID | None,
+    actor_kind: str,
+    operation: str,
+    target_table: str,
+    target_id: str,
+    detail: dict[str, object],
+) -> None:
+    """Persist one audit event in its own transaction on the current tenant schema.
+
+    Used for refusals and for successful permission checks. A failed write raises
+    INTERNAL_ERROR, so the protected operation does not run without its audit row.
+    """
     tenant_id = get_current_tenant_id()
     try:
         with get_session_with_tenant(tenant_id=tenant_id) as audit_session:
@@ -144,6 +168,20 @@ def _record_rejection(
             OnyxErrorCode.INTERNAL_ERROR,
             "Audit write failed; the operation was refused.",
         ) from exc
+
+
+def record_permission_check_allowed(
+    *, actor_id: UUID, permission: Permission, operation: str
+) -> None:
+    """Audit a successful restricted permission check before the operation runs."""
+    _record_audit_event(
+        actor_id=actor_id,
+        actor_kind="user",
+        operation="permission_check.allowed",
+        target_table=_ASSIGNMENT_TABLE,
+        target_id=str(actor_id),
+        detail={"permission": permission.value, "operation": operation},
+    )
 
 
 def require_restricted_permission(

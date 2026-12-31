@@ -15,6 +15,7 @@ import voyageai
 from aiobotocore.session import get_session
 from cohere import AsyncClient as CohereAsyncClient
 from cohere.core.api_error import ApiError
+from hnydaqd.policy.query_egress import assert_query_transmission_allowed
 from httpx import HTTPError
 from pydantic import BaseModel, ConfigDict, SecretStr
 from requests import JSONDecodeError, RequestException, Response
@@ -1572,6 +1573,10 @@ class EmbeddingModel:
     ) -> list[Embedding]:
         if not texts or not all(texts):
             raise ValueError(f"Empty or missing text for embedding: {texts}")
+
+        # Query text to a third-party provider is refused before any batch is sent.
+        if text_type == EmbedTextType.QUERY and self.provider_type is not None:
+            assert_query_transmission_allowed(self.provider_type.value)
 
         if large_chunks_present:
             max_seq_length *= LARGE_CHUNK_RATIO
