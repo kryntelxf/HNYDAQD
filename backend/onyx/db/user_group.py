@@ -12,6 +12,7 @@ code. ``ee/onyx/db/user_group.py`` holds the management operations.
 
 from collections.abc import Collection
 
+from hnydaqd.policy.connector_trust import restricted_values_in
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -86,7 +87,17 @@ def assert_group_permissions_editable(
     user_group: UserGroup, permissions: Collection[Permission]
 ) -> None:
     """A custom group takes any toggleable grant. Basic takes only the allowlisted
-    ones, since it holds the whole org, and Admin takes none."""
+    ones, since it holds the whole org, and Admin takes none.
+
+    HNYDAQD sensitive permissions are refused for every group. They are assigned
+    only through hnydaqd_permission_assignment, so no group manager can grant them.
+    """
+    restricted = restricted_values_in([p.value for p in permissions])
+    if restricted:
+        raise OnyxError(
+            OnyxErrorCode.CONFLICT,
+            f"Permissions {restricted} cannot be granted through a group.",
+        )
     if not user_group.is_default:
         return
     if not group_permission_toggles_allowed(user_group):
