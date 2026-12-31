@@ -45,12 +45,16 @@ from onyx.db.models import (
     HnydaqdTrustAudit,
     User,
 )
+from onyx.indexing.embedder import DefaultIndexingEmbedder
 from onyx.indexing.hnydaqd_egress import (
     assert_indexing_embedding_allowed,
     assert_indexing_llm_allowed,
     bind_indexing_cc_pair,
 )
+from onyx.indexing.models import DocAwareChunk
 from onyx.llm.interfaces import LLM
+from onyx.natural_language_processing.search_nlp_models import EmbeddingModel
+from shared_configs.enums import EmbeddingProvider
 from tests.external_dependency_unit.conftest import create_test_user
 
 _CEILING_TARGET = "hnydaqd.policy.connector_trust.SOURCE_TRUST_CEILINGS"
@@ -450,3 +454,69 @@ def test_empty_batch_passes_without_any_destination(db_session: Session) -> None
         assert_indexing_embedding_allowed([], provider=_provider(), endpoint=None)
         is ClassificationLevel.PUBLIC
     )
+
+
+class _RecordingEmbeddingModel:
+    """Counts calls that reach the embedding model, the provider edge in these tests."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def encode(self, **kwargs: object) -> list[list[float]]:
+        del kwargs
+        self.calls += 1
+        return []
+
+
+def _embedder(endpoint: str, model: _RecordingEmbeddingModel) -> DefaultIndexingEmbedder:
+    """Real embedder method, without __init__ (which would build a model client)."""
+    embedder = object.__new__(DefaultIndexingEmbedder)
+    embedder.provider_type = EmbeddingProvider.OPENAI
+    embedder.api_url = endpoint
+    embedder.embedding_model = cast(EmbeddingModel, model)
+    return embedder
+
+
+def _chunk(level: str) -> DocAwareChunk:
+    # embed_chunks reads only source_document before the gate can refuse.
+    return cast(DocAwareChunk, SimpleNamespace(source_document=_doc(level)))
+
+
+@pytest.mark.usefixtures("tenant_context", "ceilings")
+def test_embedder_refuses_before_model_when_destination_is_missing(
+    db_session: Session,
+) -> None:
+    holder = _holder(db_session)
+    pair = _cc_pair(db_session)
+    _commit_trust(db_session, holder, pair.id, "INTERNAL")
+    model = _RecordingEmbeddingModel()
+    embedder = _embedder(f"https://{uuid4().hex}.example.test", model)
+
+    with bind_indexing_cc_pair(pair.id), pytest.raises(ProviderRoutingError):
+        embedder.embed_chunks([_chunk("PUBLIC")])
+
+    assert model.calls == 0
+
+
+@pytest.mark.usefixtures("tenant_context", "ceilings")
+def test_embedder_refuses_unbound_source_before_model(db_session: Session) -> None:
+    # Re-embedding (port_reembed, port_copy) calls embed_chunks with no bound pair.
+    holder = _holder(db_session)
+    pair = _cc_pair(db_session)
+    endpoint = f"https://{uuid4().hex}.example.test"
+    _commit_trust(db_session, holder, pair.id, "INTERNAL")
+    _commit_grant(
+        db_session,
+        holder,
+        provider=EmbeddingProvider.OPENAI.value,
+        endpoint=endpoint,
+        purpose=DestinationPurpose.EMBEDDING,
+        max_level="INTERNAL",
+    )
+    model = _RecordingEmbeddingModel()
+    embedder = _embedder(endpoint, model)
+
+    with pytest.raises(ProviderRoutingError):
+        embedder.embed_chunks([_chunk("PUBLIC")])
+
+    assert model.calls == 0
