@@ -30,6 +30,7 @@ from hnydaqd.config import CLASSIFICATION_RANK, ClassificationLevel
 from hnydaqd.disclosure.window import default_windowed_ledger, ledger_limits
 from hnydaqd.dlp.fingerprint import no_verbatim_level, register_protected_text
 from hnydaqd.identity.roles import ROLE_MAX_CLEARANCE, UserRole
+from hnydaqd.policy.client_identity import FIXED_CLIENT_CEILINGS
 from hnydaqd.policy.metadata import (
     HNYDAQD_CLASSIFICATION_METADATA_KEY,
     HNYDAQD_MANAGED_METADATA_KEY,
@@ -90,7 +91,14 @@ def classification_from_metadata(metadata: Any) -> ClassificationLevel:
 
 
 def provider_ceiling(llm_provider: str) -> ClassificationLevel:
-    """Highest classification a given Onyx LLM provider may receive."""
+    """Highest classification a given Onyx LLM provider may receive.
+
+    Fixed client ceilings win over the operator-driven classification, so no
+    HNYDAQD_* variable can raise them.
+    """
+    fixed = FIXED_CLIENT_CEILINGS.get(llm_provider)
+    if fixed is not None:
+        return fixed
     return PROVIDER_MAX_LEVEL[classify_onyx_llm_provider(llm_provider)]
 
 

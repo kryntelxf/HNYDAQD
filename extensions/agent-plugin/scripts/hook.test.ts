@@ -121,12 +121,11 @@ describe("Codex continuation", () => {
 });
 
 describe("retrieval client identity", () => {
-  test("the raw search declares the agent plugin as the external MCP client", async () => {
-    // The server caps results at PUBLIC for a declared client. Without the header,
-    // the caller gets its role clearance, and the results go to Claude Code's model.
+  test("the raw search declares the dedicated agent plugin identity", async () => {
+    // The server fixes this identity at PUBLIC. A header of "mcp" would inherit the MCP ceiling.
     lastSearchHeaders = null;
     await prefetchThenStop("claude");
-    expect(lastSearchHeaders?.get("X-HNYDAQD-Client")).toBe("mcp");
+    expect(lastSearchHeaders?.get("X-HNYDAQD-Client")).toBe("agent_plugin");
   });
 });
 
