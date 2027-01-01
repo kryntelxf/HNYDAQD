@@ -31,6 +31,7 @@ from onyx.db.mcp import upsert_user_connection_config
 from onyx.db.models import MCPConnectionConfig, MCPServer, User
 from onyx.server.features.mcp import api
 from onyx.server.features.mcp.models import (
+    MCPAuthTemplate,
     MCPConnectionData,
     MCPConnectionStatus,
     MCPSetupRequest,
@@ -93,6 +94,25 @@ def _server_rows(db: Session) -> int:
     return db.scalar(select(func.count()).select_from(MCPServer)) or 0
 
 
+def _setup_body(
+    url: str, server_id: int, *, name: str, public: bool
+) -> dict[str, object]:
+    """Per-user API-token setup for an existing server. The request validator
+    requires an auth template for per-user API tokens, so one is supplied."""
+    request = MCPSetupRequest.model_construct(
+        name=name,
+        server_url=url,
+        auth_type=MCPAuthenticationType.API_TOKEN,
+        auth_performer=MCPAuthenticationPerformer.PER_USER,
+        auth_template=MCPAuthTemplate(
+            headers={"Authorization": "Bearer {api_key}"}, required_fields=[]
+        ),
+        existing_server_id=server_id,
+        is_public=public,
+    )
+    return request.model_dump(mode="json")
+
+
 def _assert_denied(response_json: dict) -> None:
     assert response_json["error_code"] == "UNAUTHORIZED"
     assert response_json["detail"] == EXECUTION_DENIED
@@ -109,14 +129,7 @@ def test_http_setup_existing_private_denied_before_outbound(
     _grants(db, url)
     server = _persisted_server(db, url, public=False)
     actor = _actor(db, server, case, Permission.MANAGE_ACTIONS)
-    body = MCPSetupRequest.model_construct(
-        name="Restricted",
-        server_url=url,
-        auth_type=MCPAuthenticationType.API_TOKEN,
-        auth_performer=MCPAuthenticationPerformer.PER_USER,
-        existing_server_id=server.id,
-        is_public=False,
-    ).model_dump(mode="json")
+    body = _setup_body(url, server.id, name="Restricted", public=False)
     servers_before = _server_rows(db)
 
     with (
@@ -149,14 +162,7 @@ def test_http_setup_existing_public_reaches_outbound_for_member(
     member = _caller(
         db, "mcp-member", [Permission.MANAGE_ACTIONS, Permission.BASIC_ACCESS]
     )
-    body = MCPSetupRequest.model_construct(
-        name="Public",
-        server_url=url,
-        auth_type=MCPAuthenticationType.API_TOKEN,
-        auth_performer=MCPAuthenticationPerformer.PER_USER,
-        existing_server_id=server.id,
-        is_public=True,
-    ).model_dump(mode="json")
+    body = _setup_body(url, server.id, name="Public", public=True)
 
     with patch.object(
         api,
