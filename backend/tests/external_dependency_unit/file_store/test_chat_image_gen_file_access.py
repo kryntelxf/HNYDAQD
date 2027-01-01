@@ -4,8 +4,9 @@
 authenticated user, so a leaked file id exposed another user's generated images
 and code-interpreter outputs. Generated files are now stamped with their owning
 chat session, and access follows the session: the owner, or anyone when the
-session is shared as `PUBLIC`. Files written before the stamp existed carry no
-session and keep the old behaviour so previously rendered images still load.
+session is shared as `PUBLIC`. A soft-deleted session grants no access, not even
+to its owner (G2). Files written before the stamp existed carry no session and
+keep the old behaviour so previously rendered images still load.
 """
 
 from collections.abc import Generator
@@ -123,6 +124,19 @@ def test_deleted_public_session_no_longer_shares_its_generated_file(
     )
 
     assert not user_can_access_chat_file(file_id, users.intruder, db_session)
+
+
+def test_owner_loses_a_generated_file_when_their_session_is_deleted(
+    db_session: Session, users: _Users
+) -> None:
+    session = _new_session(db_session, users.owner.id)
+    session.deleted = True
+    db_session.commit()
+    file_id = _seed_generated_file(
+        db_session, users, chat_image_gen_metadata(session.id)
+    )
+
+    assert not user_can_access_chat_file(file_id, users.owner, db_session)
 
 
 def test_legacy_unstamped_generated_file_stays_readable(

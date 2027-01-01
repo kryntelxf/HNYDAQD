@@ -291,12 +291,13 @@ def user_can_access_chat_file(file_id: str, user: User, db_session: Session) -> 
         # Applies to the owner and to a share. A session flag never overrides a
         # message's HELD, DISCARDED, or unknown status (SD-019).
         .where(release_display_filter())
+        # A soft-deleted session grants no access, not even to its owner (G2).
+        .where(ChatSession.deleted.is_(False))
         .where(
             or_(
                 ChatSession.user_id == user.id,
                 and_(
                     ChatSession.shared_status == ChatSessionSharedStatus.PUBLIC,
-                    ChatSession.deleted.is_(False),
                     # Protected sessions are never readable through a share (B5).
                     ChatSession.protected_context.is_(False),
                 ),
@@ -345,12 +346,13 @@ def _user_can_access_chat_image_gen_file(
     stmt = (
         select(ChatSession.id)
         .where(ChatSession.id == chat_session_id)
+        # Same rule as the message branch: a deleted session grants nothing (G2).
+        .where(ChatSession.deleted.is_(False))
         .where(
             or_(
                 ChatSession.user_id == user.id,
                 and_(
                     ChatSession.shared_status == ChatSessionSharedStatus.PUBLIC,
-                    ChatSession.deleted.is_(False),
                     ChatSession.protected_context.is_(False),
                 ),
             )
