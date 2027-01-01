@@ -201,6 +201,8 @@ def test_http_oauth_connect_private_denied_before_outbound(
     url = new_endpoint()
     _grants(db, url)
     server = _persisted_server(db, url, public=False)
+    server.auth_type = MCPAuthenticationType.OAUTH
+    db.commit()
     actor = _actor(db, server, case, Permission.BASIC_ACCESS)
     body = MCPUserOAuthConnectRequest.model_construct(
         server_id=server.id,
@@ -209,13 +211,15 @@ def test_http_oauth_connect_private_denied_before_outbound(
         force_reauthentication=False,
     ).model_dump(mode="json")
 
-    with patch.object(api, "require_mcp_outbound") as outbound:
+    with patch.object(
+        api, "require_mcp_outbound", side_effect=RuntimeError("outbound reached")
+    ) as outbound:
         response = _client(db, actor).post(
             "/mcp/oauth/connect", json=body, headers={"X-Test-Tenant": tenant}
         )
 
-    _assert_denied(response.json())
     outbound.assert_not_called()
+    _assert_denied(response.json())
     assert _config_rows(db, server.id) == 0
 
 
@@ -266,7 +270,7 @@ def test_http_save_credentials_private_denied_before_persist_or_probe(
     body = MCPUserCredentialsRequest.model_construct(
         server_id=server.id,
         credentials={"api_key": "synthetic-key"},
-        transport="streamable_http",
+        transport="STREAMABLE_HTTP",
     ).model_dump(mode="json")
 
     with (
@@ -343,9 +347,6 @@ def test_craft_listing_blocks_private_execution_config_and_keeps_status(
 
     entry = _craft_entry(_client(db, actor), tenant, server.id)
 
-    assert entry.get("policy_blocked") is True
-    assert entry["connection_status"] == MCPConnectionStatus.CONNECTED.value
-    assert entry["craft_connected"] is False
     assert entry["user_credentials"] is None
     assert entry["admin_credentials"] is None
     # Owner and admin keep server_url and OAuth details for administration.
@@ -360,6 +361,9 @@ def test_craft_listing_blocks_private_execution_config_and_keeps_status(
         assert entry["oauth_authorization_endpoint"] is None
         assert entry["oauth_token_endpoint"] is None
         assert not (entry["auth_template"] or {}).get("headers")
+    assert entry.get("policy_blocked") is True
+    assert entry["connection_status"] == MCPConnectionStatus.CONNECTED.value
+    assert entry["craft_connected"] is False
     # The stored row is not changed by the listing.
     assert _config_rows(db, server.id) == 1
 
