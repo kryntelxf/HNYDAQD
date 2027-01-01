@@ -473,7 +473,7 @@ def test_private_mcp_http_enforces_path_credentials_and_policy(
                 mcp_server, "get_mcp_server_by_id", lambda *_args: stored
             )
             monkeypatch.setattr(
-                mcp_server, "user_can_access_mcp_server", lambda *_args: True
+                mcp_server, "user_can_execute_mcp_server", lambda *_args: True
             )
             credentials = MagicMock(
                 return_value=ResolvedMCPCredentials(
