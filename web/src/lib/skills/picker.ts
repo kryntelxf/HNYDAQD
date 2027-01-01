@@ -224,14 +224,14 @@ export function filterPickerSections(
   query: string
 ): PickerSections {
   const q = query.trim().toLowerCase();
-  if (!q) return sections;
+  // A policy-blocked server has no use action, so the prompt picker omits it,
+  // even when the query is empty.
+  const usableServers = sections.mcpServers.filter((m) => !m.policyBlocked);
+  if (!q) return { ...sections, mcpServers: usableServers };
   return {
     skills: sections.skills.filter((s) => matchesQuery(s, q)),
     apps: sections.apps.filter((a) => matchesQuery(a, q)),
-    // A policy-blocked server has no use action, so the prompt picker omits it.
-    mcpServers: sections.mcpServers.filter(
-      (m) => !m.policyBlocked && matchesQuery(m, q)
-    ),
+    mcpServers: usableServers.filter((m) => matchesQuery(m, q)),
   };
 }
 
