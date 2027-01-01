@@ -41,6 +41,9 @@ OUTBOUND_SESSION = (
     "onyx.server.features.mcp.hnydaqd_outbound.get_session_with_current_tenant"
 )
 MCP_API_SESSION = "onyx.server.features.mcp.api.get_session_with_current_tenant"
+MCP_TOOL_SESSION = (
+    "onyx.tools.tool_implementations.mcp.mcp_tool.get_session_with_current_tenant"
+)
 
 
 def open_migrated_session() -> Session:
@@ -81,6 +84,7 @@ def same_session(db: Session) -> Iterator[None]:
         patch(SANDBOX_SESSION, side_effect=_yield_db),
         patch(OUTBOUND_SESSION, side_effect=_yield_db),
         patch(MCP_API_SESSION, side_effect=_yield_db),
+        patch(MCP_TOOL_SESSION, side_effect=_yield_db),
     ):
         yield
 
