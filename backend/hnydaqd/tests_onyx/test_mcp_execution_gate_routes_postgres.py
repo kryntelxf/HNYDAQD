@@ -32,6 +32,7 @@ from onyx.server.features.mcp import api, credentials
 from onyx.server.features.mcp.models import (
     MCPConnectionData,
     MCPConnectionStatus,
+    MCPOAuthKeys,
     MCPSetupRequest,
     MCPUserCredentialsRequest,
     MCPUserOAuthConnectRequest,
@@ -119,17 +120,42 @@ def test_oauth_callback_denied_before_code_exchange(db: Session, case: str) -> N
     _grants(db, url)
     server = _persisted_server(db, url, public=False)
     user = _restricted_principal(db, server, case)
+    # The flow matches the stored connection, so a build without the gate reaches
+    # the token exchange. Only stored-integrity checks are stubbed, not authorization.
     attempts = MagicMock()
     attempts.consume.return_value = SimpleNamespace(
-        payload=SimpleNamespace(server_id=server.id)
+        payload=SimpleNamespace(
+            server_id=server.id,
+            connection_config_id=7,
+            client_information_fingerprint="fp",
+            return_path="/return",
+        )
     )
     request = cast(
         Request,
         SimpleNamespace(query_params={"state": "state-1", "code": "code-1"}),
     )
+    stored = SimpleNamespace(id=7)
 
     with (
         patch.object(api, "MCP_OAUTH_ATTEMPTS", attempts),
+        patch.object(api, "get_user_connection_config", return_value=stored),
+        patch.object(
+            api,
+            "extract_connection_data",
+            return_value={
+                "headers": {},
+                MCPOAuthKeys.CLIENT_INFO.value: {
+                    "client_id": "synthetic-client",
+                    "redirect_uris": ["https://example.test/callback"],
+                },
+            },
+        ),
+        patch.object(
+            api, "mcp_oauth_client_information_fingerprint", return_value="fp"
+        ),
+        patch.object(api, "validate_mcp_oauth_flow_configuration"),
+        patch.object(api, "_hot_reload_craft_sessions"),
         patch.object(
             api, "complete_mcp_oauth_authorization", new=AsyncMock()
         ) as exchange,
