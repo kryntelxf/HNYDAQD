@@ -26,9 +26,21 @@ from hnydaqd.tests_onyx.test_mcp_downgrade_execution_postgres import (
     _group_grant,
 )
 from hnydaqd.tests_onyx.test_mcp_execution_postgres import _persisted_server, _share
-from onyx.db.enums import MCPAuthenticationPerformer, MCPAuthenticationType, Permission
+from onyx.db.enums import (
+    MCPAuthenticationPerformer,
+    MCPAuthenticationType,
+    Permission,
+    PersonaSharePermission,
+)
 from onyx.db.mcp import upsert_user_connection_config
-from onyx.db.models import MCPConnectionConfig, MCPServer, User
+from onyx.db.models import (
+    MCPConnectionConfig,
+    MCPServer,
+    Persona,
+    Persona__Tool,
+    Tool,
+    User,
+)
 from onyx.server.features.mcp import api
 from onyx.server.features.mcp.models import (
     MCPAuthTemplate,
@@ -331,19 +343,23 @@ def test_craft_listing_blocks_private_execution_config_and_keeps_status(
 
     entry = _craft_entry(_client(db, actor), tenant, server.id)
 
-    assert entry["policy_blocked"] is True
+    assert entry.get("policy_blocked") is True
     assert entry["connection_status"] == MCPConnectionStatus.CONNECTED.value
     assert entry["craft_connected"] is False
-    assert entry["oauth_authorization_endpoint"] is None
-    assert entry["oauth_token_endpoint"] is None
-    assert entry["auth_template"] is None
     assert entry["user_credentials"] is None
     assert entry["admin_credentials"] is None
-    # Owner and admin keep server_url for inspection. Other visible users never get it.
+    # Owner and admin keep server_url and OAuth details for administration.
+    # Other visible users get neither, and never any header values.
     if case in ("owner", "admin"):
         assert entry["server_url"] == url
+        assert entry["oauth_authorization_endpoint"] == (
+            "https://auth.example.com/authorize"
+        )
     else:
         assert entry["server_url"] == ""
+        assert entry["oauth_authorization_endpoint"] is None
+        assert entry["oauth_token_endpoint"] is None
+        assert not (entry["auth_template"] or {}).get("headers")
     # The stored row is not changed by the listing.
     assert _config_rows(db, server.id) == 1
 
@@ -368,7 +384,134 @@ def test_craft_listing_keeps_public_server_usable_for_member(
 
     entry = _craft_entry(_client(db, member), tenant, server.id)
 
-    assert entry["policy_blocked"] is False
+    assert entry.get("policy_blocked") is False
     assert entry["connection_status"] == MCPConnectionStatus.CONNECTED.value
     assert entry["craft_connected"] is True
     assert entry["oauth_authorization_endpoint"] == "https://auth.example.com/authorize"
+
+
+@pytest.mark.parametrize("case", PRINCIPALS)
+def test_attach_listing_redacts_private_setup_details_for_non_owner(
+    db: Session, tenant: str, case: str
+) -> None:
+    """GET /mcp/servers: owners and admins keep OAuth details. Other visible
+    users get no OAuth endpoint and no server URL."""
+    url = new_endpoint()
+    _grants(db, url)
+    server = _persisted_server(db, url, public=False)
+    server.oauth_authorization_endpoint = "https://auth.example.com/authorize"
+    server.oauth_token_endpoint = "https://auth.example.com/token"
+    db.commit()
+    actor = _actor(db, server, case, Permission.BASIC_ACCESS)
+
+    response = _client(db, actor).get("/mcp/servers", headers={"X-Test-Tenant": tenant})
+
+    assert response.status_code == 200
+    entries = response.json()["mcp_servers"]
+    entry = next(item for item in entries if item["id"] == server.id)
+    if case in ("owner", "admin"):
+        assert entry["server_url"] == url
+        assert entry["oauth_token_endpoint"] == "https://auth.example.com/token"
+    else:
+        assert entry["server_url"] == ""
+        assert entry["oauth_authorization_endpoint"] is None
+        assert entry["oauth_token_endpoint"] is None
+
+
+def _persona_with_server(db: Session, server: MCPServer, owner: User) -> int:
+    """A public agent whose tool is the server, so the persona listing reads it."""
+    persona = Persona(
+        name=f"listing-{uuid4().hex[:8]}",
+        description="listing",
+        public_permission=PersonaSharePermission.EDITOR,
+        user_id=owner.id,
+        is_public=True,
+    )
+    db.add(persona)
+    db.flush()
+    tool = Tool(
+        name=f"listing-tool-{uuid4().hex[:8]}",
+        description="listing",
+        user_id=owner.id,
+        mcp_server_id=server.id,
+    )
+    db.add(tool)
+    db.flush()
+    db.add(Persona__Tool(persona_id=persona.id, tool_id=tool.id))
+    db.commit()
+    return persona.id
+
+
+@pytest.mark.parametrize("case", PRINCIPALS)
+def test_listings_never_expose_credentials_or_private_setup(
+    db: Session, tenant: str, case: str
+) -> None:
+    """All three listings: the stored token never appears. Only owner and admin get
+    OAuth endpoints for a private server."""
+    url = new_endpoint()
+    _grants(db, url)
+    server = _persisted_server(db, url, public=False)
+    server.oauth_authorization_endpoint = "https://auth.example.com/authorize"
+    server.oauth_token_endpoint = "https://auth.example.com/token"
+    db.commit()
+    actor = _actor(db, server, case, Permission.BASIC_ACCESS)
+    upsert_user_connection_config(
+        server_id=server.id,
+        user_email=actor.email,
+        config_data=MCPConnectionData(headers=AUTH_HEADER),
+        db_session=db,
+    )
+    owner = _caller(db, "listing-agent-owner", [Permission.BASIC_ACCESS])
+    persona_id = _persona_with_server(db, server, owner)
+    client = _client(db, actor)
+    headers = {"X-Test-Tenant": tenant}
+
+    responses = {
+        "/mcp/servers": client.get("/mcp/servers", headers=headers),
+        "/mcp/servers/craft": client.get("/mcp/servers/craft", headers=headers),
+        f"/mcp/servers/persona/{persona_id}": client.get(
+            f"/mcp/servers/persona/{persona_id}", headers=headers
+        ),
+    }
+    for path, response in responses.items():
+        assert response.status_code == 200, path
+        assert "synthetic" not in response.text, path
+        entry = next(
+            item for item in response.json()["mcp_servers"] if item["id"] == server.id
+        )
+        if case in ("owner", "admin"):
+            assert entry["oauth_token_endpoint"] == "https://auth.example.com/token", (
+                path
+            )
+        else:
+            assert entry["oauth_token_endpoint"] is None, path
+            assert entry["oauth_authorization_endpoint"] is None, path
+            assert entry["server_url"] == "", path
+            assert not (entry["auth_template"] or {}).get("headers"), path
+
+
+@pytest.mark.parametrize("case", ["direct", "group"])
+def test_policy_status_ignores_client_input(
+    db: Session, tenant: str, case: str
+) -> None:
+    """policy_blocked comes from the server and the user, never from the request."""
+    url = new_endpoint()
+    _grants(db, url)
+    server = _persisted_server(db, url, public=False)
+    actor = _actor(db, server, case, Permission.BASIC_ACCESS)
+
+    response = _client(db, actor).get(
+        "/mcp/servers/craft?policy_blocked=false&craft_connected=true",
+        headers={
+            "X-Test-Tenant": tenant,
+            "X-Policy-Blocked": "false",
+            "X-Craft-Connected": "true",
+        },
+    )
+
+    assert response.status_code == 200
+    entry = next(
+        item for item in response.json()["mcp_servers"] if item["id"] == server.id
+    )
+    assert entry.get("policy_blocked") is True
+    assert entry["craft_connected"] is False

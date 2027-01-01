@@ -91,6 +91,7 @@ def _outbound(url: str) -> Iterator[SimpleNamespace]:
     with (
         patch(f"{API}.get_mcp_server_by_id", return_value=_server(url)),
         patch(f"{API}.user_can_access_mcp_server", return_value=True),
+        patch(f"{API}.user_can_execute_mcp_server", return_value=True),
         patch(f"{API}.user_can_configure_mcp_credentials", return_value=True),
         patch(f"{API}.get_mcp_auth_template", return_value=None),
         patch(f"{API}.resolve_mcp_credentials", spies.resolve),
