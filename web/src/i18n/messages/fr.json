@@ -1262,7 +1262,8 @@
       "unavailable": "Ce serveur a peut-être été supprimé, ou vous n’y avez pas accès.",
       "retry": "Réessayer",
       "availabilitySaved": "Disponibilité mise à jour"
-    }
+    },
+    "mcpServerPolicyBlocked": "Bloqué par la politique. Ce serveur ne peut pas s'exécuter pour vous. Les identifiants enregistrés restent inchangés."
   },
   "admin": {
     "decisionModels": {
@@ -12258,6 +12259,16 @@
       },
       "error": {
         "description": "Connexion impossible. Réessayez."
+      },
+      "blocked": {
+        "trigger": {
+          "label": "Outils bloqués par la politique ({count})",
+          "tooltip": "La politique de votre organisation bloque ces outils. Contactez un administrateur."
+        },
+        "description": "Bloqué par la politique. Les identifiants enregistrés sont conservés, mais ce serveur ne peut pas s'exécuter pour vous."
+      },
+      "unavailable": {
+        "description": "Statut indisponible. Réessayez plus tard."
       }
     },
     "app": {
@@ -14959,7 +14970,8 @@
         "label": "Gérer la bibliothèque…"
       },
       "mcpServer": {
-        "description": "Serveur MCP"
+        "description": "Serveur MCP",
+        "blockedByPolicy": "Bloqué par la politique"
       },
       "skills": {
         "label": "Compétences"
@@ -15065,7 +15077,8 @@
     "inputBar": {
       "entryInfo": {
         "connected": "Connecté",
-        "connectionRequired": "Connexion requise"
+        "connectionRequired": "Connexion requise",
+        "blockedByPolicy": "Bloqué par la politique. Un administrateur doit modifier l'accès pour utiliser ce serveur."
       },
       "plusMenu": {
         "tooltip": "Ajouter des fichiers ou des compétences"

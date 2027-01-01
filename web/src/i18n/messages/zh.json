@@ -1262,7 +1262,8 @@
       "unavailable": "此服务器可能已被删除，或者您没有访问权限。",
       "retry": "重试",
       "availabilitySaved": "可用范围已更新"
-    }
+    },
+    "mcpServerPolicyBlocked": "已被策略阻止。此服务器无法为你运行。已保存的凭据保持不变。"
   },
   "admin": {
     "decisionModels": {
@@ -12258,6 +12259,16 @@
       },
       "error": {
         "description": "无法连接。请重试。"
+      },
+      "blocked": {
+        "trigger": {
+          "label": "被策略阻止的工具（{count}）",
+          "tooltip": "你所在组织的策略阻止了这些工具。请联系管理员。"
+        },
+        "description": "已被策略阻止。已保存的凭据会保留，但此服务器无法为你运行。"
+      },
+      "unavailable": {
+        "description": "状态不可用。请稍后重试。"
       }
     },
     "app": {
@@ -14959,7 +14970,8 @@
         "label": "管理库…"
       },
       "mcpServer": {
-        "description": "MCP 服务器"
+        "description": "MCP 服务器",
+        "blockedByPolicy": "已被策略阻止"
       },
       "skills": {
         "label": "技能"
@@ -15065,7 +15077,8 @@
     "inputBar": {
       "entryInfo": {
         "connected": "已连接",
-        "connectionRequired": "需要连接"
+        "connectionRequired": "需要连接",
+        "blockedByPolicy": "已被策略阻止。管理员必须更改访问权限才能使用此服务器。"
       },
       "plusMenu": {
         "tooltip": "添加文件或技能"
