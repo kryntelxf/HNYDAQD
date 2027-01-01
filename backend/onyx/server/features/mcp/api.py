@@ -704,6 +704,7 @@ def _get_authorized_discovery_url(server_id: int, user: User) -> str:
         except ValueError as error:
             raise OnyxError(OnyxErrorCode.NOT_FOUND, "MCP server not found") from error
         _ensure_mcp_server_owner_or_admin(server, user)
+        _ensure_mcp_setup_policy(server.id, user, db)
         require_mcp_outbound(db, server_url=server.server_url, tool_label=server.name)
         return server.server_url
 
