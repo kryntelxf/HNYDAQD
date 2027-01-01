@@ -319,6 +319,21 @@ and the trust-mutation lock protocol. This is not a claim about the whole produc
     override, so the MIT stub runs and changes nothing. The failure is not verified as an
     upstream failure. It is not verified as an HNYDAQD security defect either.
   - Main workflow run `53056872473` (SHA `f1363a7`) does not run the external MCP suite.
+- MIT public update drops MCP grant rows. Before this change, the MIT stub of
+  `make_mcp_server_private` left `mcp_server__user` and `mcp_server__user_group` rows
+  when a server became public. The docstring of `_apply_mcp_server_access` says public
+  servers clear grants. A later EE restriction that omits a dimension could revive the
+  old rows. The stub now deletes both row sets for the server. Probe run `53059471529`
+  (tests without the fix) fails `test_public_update_in_mit_drops_stale_grant_rows`.
+  Probe run `53059473766` (with the fix) passes it.
+- Not tested: a revival by an EE restriction. The EE override is not in this checkout.
+- Outbound authorization does not read MCP grant rows. Tool egress uses the destination
+  grant tables through `hnydaqd_external_tool_blocked`. The sandbox credential path uses
+  the destination grants and then `user_can_access_mcp_server`. Rows can only widen
+  credential use inside the sandbox path. They cannot open an egress destination.
+- Custom agents check MCP access when a tool is attached. Existing tools keep running
+  after access is revoked (`persona.py`). Default chat checks access at each tool build.
+  This is upstream design. This change does not alter it.
 - Strict typing: the upstream `mypy-check` job runs `ty check`, not mypy. This run did not
   execute `ty`. The `ty` binary is not installed, and runtime dependencies are missing.
   Network access is off, so nothing was installed. Strict typing is not verified.

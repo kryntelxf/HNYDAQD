@@ -81,3 +81,47 @@ def test_omitted_mcp_grant_dimensions_are_preserved(
         )
         is not None
     )
+
+
+def test_public_update_in_mit_drops_stale_grant_rows(db_session: Session) -> None:
+    """MIT cannot restrict a server, so making it public must drop old grant rows.
+    Rows left behind would return when an EE build restricts the server again."""
+    user = create_test_user(db_session, "mcp_grant_public", is_admin=True)
+    group = UserGroup(name=f"mcp_public_{uuid4().hex[:8]}", is_up_to_date=True)
+    server = MCPServer(
+        owner=user.email,
+        name=f"mcp_public_server_{uuid4().hex[:8]}",
+        server_url="https://example.com/mcp",
+        is_public=False,
+    )
+    db_session.add_all([group, server])
+    db_session.flush()
+    db_session.add_all(
+        [
+            MCPServer__User(mcp_server_id=server.id, user_id=user.id),
+            MCPServer__UserGroup(mcp_server_id=server.id, user_group_id=group.id),
+        ]
+    )
+    db_session.flush()
+
+    update_mcp_server_simple(
+        server_id=server.id,
+        request=MCPServerSimpleUpdateRequest(is_public=True, groups=[]),
+        db_session=db_session,
+        user=user,
+    )
+
+    assert (
+        db_session.scalar(
+            select(MCPServer__User).where(MCPServer__User.mcp_server_id == server.id)
+        )
+        is None
+    )
+    assert (
+        db_session.scalar(
+            select(MCPServer__UserGroup).where(
+                MCPServer__UserGroup.mcp_server_id == server.id
+            )
+        )
+        is None
+    )
