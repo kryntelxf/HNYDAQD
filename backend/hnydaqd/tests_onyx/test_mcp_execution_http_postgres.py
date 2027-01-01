@@ -334,16 +334,20 @@ def test_craft_listing_blocks_private_execution_config_and_keeps_status(
     assert entry["policy_blocked"] is True
     assert entry["connection_status"] == MCPConnectionStatus.CONNECTED.value
     assert entry["craft_connected"] is False
-    assert entry["oauth_authorization_endpoint"] is None
-    assert entry["oauth_token_endpoint"] is None
-    assert entry["auth_template"] is None
     assert entry["user_credentials"] is None
     assert entry["admin_credentials"] is None
-    # Owner and admin keep server_url for inspection. Other visible users never get it.
+    # Owner and admin keep server_url and OAuth details for administration.
+    # Other visible users get neither, and never any header values.
     if case in ("owner", "admin"):
         assert entry["server_url"] == url
+        assert entry["oauth_authorization_endpoint"] == (
+            "https://auth.example.com/authorize"
+        )
     else:
         assert entry["server_url"] == ""
+        assert entry["oauth_authorization_endpoint"] is None
+        assert entry["oauth_token_endpoint"] is None
+        assert not (entry["auth_template"] or {}).get("headers")
     # The stored row is not changed by the listing.
     assert _config_rows(db, server.id) == 1
 
@@ -372,3 +376,31 @@ def test_craft_listing_keeps_public_server_usable_for_member(
     assert entry["connection_status"] == MCPConnectionStatus.CONNECTED.value
     assert entry["craft_connected"] is True
     assert entry["oauth_authorization_endpoint"] == "https://auth.example.com/authorize"
+
+
+@pytest.mark.parametrize("case", PRINCIPALS)
+def test_attach_listing_redacts_private_setup_details_for_non_owner(
+    db: Session, tenant: str, case: str
+) -> None:
+    """GET /mcp/servers: owners and admins keep OAuth details. Other visible
+    users get no OAuth endpoint and no server URL."""
+    url = new_endpoint()
+    _grants(db, url)
+    server = _persisted_server(db, url, public=False)
+    server.oauth_authorization_endpoint = "https://auth.example.com/authorize"
+    server.oauth_token_endpoint = "https://auth.example.com/token"
+    db.commit()
+    actor = _actor(db, server, case, Permission.BASIC_ACCESS)
+
+    response = _client(db, actor).get("/mcp/servers", headers={"X-Test-Tenant": tenant})
+
+    assert response.status_code == 200
+    entries = response.json()["mcp_servers"]
+    entry = next(item for item in entries if item["id"] == server.id)
+    if case in ("owner", "admin"):
+        assert entry["server_url"] == url
+        assert entry["oauth_token_endpoint"] == "https://auth.example.com/token"
+    else:
+        assert entry["server_url"] == ""
+        assert entry["oauth_authorization_endpoint"] is None
+        assert entry["oauth_token_endpoint"] is None

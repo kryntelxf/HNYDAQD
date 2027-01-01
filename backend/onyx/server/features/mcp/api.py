@@ -729,9 +729,12 @@ async def connect_user_oauth(
     return await _connect_oauth(request, db, is_admin=False, user=user)
 
 
-def _ensure_mcp_execution(server_id: int, user: User, db: Session) -> None:
-    """Execution gate for routes that connect to, use, or store credentials for a
-    server. See user_can_execute_mcp_server for the per-build rule."""
+def _ensure_mcp_setup_policy(server_id: int, user: User, db: Session) -> None:
+    """MIT only: deny setup, OAuth, credential save, and discovery for a private
+    server before any token exchange or outbound call. EE keeps its existing
+    setup authorization, so this check does nothing there."""
+    if global_version.is_ee_version():
+        return
     if not user_can_execute_mcp_server(user, server_id, db):
         raise OnyxError(
             OnyxErrorCode.UNAUTHORIZED,
@@ -749,10 +752,10 @@ def _policy_blocked(
     return not user_can_execute_mcp_server(request_user, db_server.id, db)
 
 
-def _redact_policy_blocked_server(server: MCPServer) -> MCPServer:
-    """Remove OAuth endpoints, auth setup, and credential fields from a server
-    the user may see but may not execute. Owner and admin keep server_url and
-    owner, which are inspection data."""
+def _redact_private_connection_details(server: MCPServer) -> MCPServer:
+    """Remove OAuth endpoints and setup details from a private server that a
+    non-owner, non-admin user can see. Connection status and required field
+    names stay, so the user can still see what to connect."""
     return server.model_copy(
         update={
             "oauth_authorization_endpoint": None,
@@ -760,7 +763,6 @@ def _redact_policy_blocked_server(server: MCPServer) -> MCPServer:
             "oauth_scopes_override": None,
             "oauth_additional_auth_params": None,
             "oauth_setup_mode": None,
-            "auth_template": None,
             "user_credentials": None,
             "admin_credentials": None,
         }
@@ -790,7 +792,7 @@ async def _connect_oauth(
             OnyxErrorCode.UNAUTHORIZED,
             "You do not have access to this MCP server.",
         )
-    _ensure_mcp_execution(server_id, user, db)
+    _ensure_mcp_setup_policy(server_id, user, db)
     require_mcp_outbound(
         db, server_url=mcp_server.server_url, tool_label=mcp_server.name
     )
@@ -1070,7 +1072,7 @@ async def process_oauth_callback(
     except ValueError as error:
         raise OnyxError(OnyxErrorCode.NOT_FOUND, "MCP server not found") from error
 
-    _ensure_mcp_execution(mcp_server.id, user, db_session)
+    _ensure_mcp_setup_policy(mcp_server.id, user, db_session)
     if not user_can_configure_mcp_credentials(user, mcp_server, db_session):
         raise OnyxError(
             OnyxErrorCode.UNAUTHORIZED,
@@ -1148,7 +1150,7 @@ def save_user_credentials(
     except ValueError:
         raise OnyxError(OnyxErrorCode.NOT_FOUND, "MCP server not found")
 
-    _ensure_mcp_execution(mcp_server.id, user, db_session)
+    _ensure_mcp_setup_policy(mcp_server.id, user, db_session)
     if not user_can_configure_mcp_credentials(user, mcp_server, db_session):
         raise OnyxError(OnyxErrorCode.NOT_FOUND, "MCP server not found")
     # HNYDAQD: validation below sends the credentials. Check the grant first.
@@ -1456,7 +1458,7 @@ def _db_mcp_server_to_api_mcp_server(
     # Calculate tool count from the relationship
     tool_count = len(db_server.current_actions) if db_server.current_actions else 0
 
-    return MCPServer(
+    server = MCPServer(
         id=db_server.id,
         name=db_server.name,
         description=db_server.description,
@@ -1494,6 +1496,10 @@ def _db_mcp_server_to_api_mcp_server(
         permissions=permissions or {},
         policy_blocked=_policy_blocked(db_server, request_user, db),
     )
+    # Private-server OAuth endpoints and setup details stay with owners and admins.
+    if not db_server.is_public and not is_owner_or_admin:
+        server = _redact_private_connection_details(server)
+    return server
 
 
 def _stamp_user_preferences(servers: list[MCPServer], user: User, db: Session) -> None:
@@ -1646,8 +1652,6 @@ def get_craft_mcp_servers_for_user(
             not server.policy_blocked
             and server.connection_status == MCPConnectionStatus.CONNECTED
         )
-        if server.policy_blocked:
-            server = _redact_policy_blocked_server(server)
         mcp_servers.append(server)
     _stamp_user_preferences(mcp_servers, user, db)
     return MCPServersResponse(mcp_servers=mcp_servers)
@@ -1879,7 +1883,7 @@ def _discover_mcp_server_tools(
             "You do not have access to this MCP server.",
         )
 
-    _ensure_mcp_execution(server_id, user, db)
+    _ensure_mcp_setup_policy(server_id, user, db)
 
     # HNYDAQD: check the destination grant before credentials are resolved.
     require_mcp_outbound(
@@ -3069,7 +3073,7 @@ def _assert_mcp_setup_current(
 def _validate_mcp_setup(request: MCPSetupRequest, user: User, db: Session) -> None:
     # An existing server is reached by setup, OAuth start, and OAuth completion.
     if request.existing_server_id is not None:
-        _ensure_mcp_execution(request.existing_server_id, user, db)
+        _ensure_mcp_setup_policy(request.existing_server_id, user, db)
     # HNYDAQD: setup, OAuth start, and OAuth completion all reach the server next.
     require_mcp_outbound(db, server_url=request.server_url, tool_label="mcp_setup")
     if carries_credentials(request.auth_type):
