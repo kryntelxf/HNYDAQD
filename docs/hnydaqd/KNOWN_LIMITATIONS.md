@@ -252,7 +252,7 @@ encryption wiring with a KMS, and an independent security review.
 - Deploy every instance to a version with `InputSource.UNKNOWN` together. Old readers fail on
   stored "unknown" values.
 
-## Sprint 2P: provider trust and local model boundary
+## Provider trust and local model boundary (provider track)
 
 Scope: the LLM and embedding trust classes, the local embedding endpoint check,
 and the trust-mutation lock protocol. This is not a claim about the whole product.
@@ -277,7 +277,66 @@ and the trust-mutation lock protocol. This is not a claim about the whole produc
   handler. The route guard is not authoritative for mutations; the mutations
   re-check under the guard lock.
 
-## MCP credentials and OAuth destinations (this branch)
+## MCP execution gate (MIT)
+
+Scope: which users may run an MCP server in MIT, and what the setup and status paths
+do. This section does not cover provider trust or the OAuth destination model.
+
+- Two checks, kept apart:
+  - Visibility (`user_can_access_mcp_server`, `_add_mcp_server_access_filter`) decides
+    who sees, lists, or attaches a server.
+  - Execution (`user_can_execute_mcp_server`, `_add_mcp_server_execution_filter`) decides
+    who may build a tool, run a call, receive credentials, or set up the server.
+  A user who can see a server can still be denied execution.
+- EE returns the access filter for execution. MIT admits only public servers for
+  execution, to every user, admins included. A restricted server stays visible to its
+  grantees in MIT, but it cannot run.
+- The edition test `is_ee_version()` checks code presence. It is not a license check.
+- The setup gate `_ensure_mcp_setup_policy` runs in MIT before outbound traffic or
+  credential changes. It runs at six points:
+  - admin OAuth discovery (`_get_authorized_discovery_url`, route `/admin/mcp/oauth/discover`);
+  - connect (`_connect_oauth`);
+  - OAuth callback (`process_oauth_callback`), after the one-time attempt is consumed and
+    before the code exchange;
+  - tool discovery (`_discover_mcp_server_tools`);
+  - credential save (`save_user_credentials`);
+  - setup validation for an existing server (`_validate_mcp_setup`).
+  In EE the gate returns at once.
+- Baseline already denied setup of existing private servers in MIT, with `EE_REQUIRED` or
+  `INSUFFICIENT_PERMISSIONS`. The gate adds a second denial on those paths. Fail-before
+  evidence exists only for the OAuth callback and admin discovery. The baseline completed
+  the callback and awaited discovery for a private server. Credential save has no
+  fail-before evidence. The baseline failed earlier, at request parsing.
+- Metadata redaction: `_redact_private_connection_details` clears the OAuth endpoints,
+  scopes, auth parameters, setup mode, user credentials, and admin credentials of a
+  non-public server. It applies to callers who are neither the owner nor an admin. It runs
+  in every edition.
+- `policy_blocked` is a separate API field. It is true when the caller cannot execute the
+  server. It does not change the stored connection status. The chat status
+  (`getMcpChatStatus`) returns `policy_blocked` before the other states. The prompt picker
+  omits blocked servers for empty and non-empty queries.
+- Evidence, all for head `e276391` on `hnydaqd/sprint-2p-execution-gate` (24 commits on
+  `88e520e`, from `7f01dae` to `e276391`):
+  - Integration log `ci_integ_e276391.txt`: HNYDAQD tests in real Onyx code show 247 passed,
+    19 skipped, and 1 deselected. The renderer regression shows 79 passed. Upstream unit
+    suites that touch the patched modules show 2384 passed (informational).
+  - Downgrade probe file `test_mcp_downgrade_execution_postgres.py`: 19 of 19 passed in the
+    same log.
+  - Jest log `ci_jest_e276391.txt`: 411 suites and 4704 tests passed.
+  - Fail-before: probe branch `hnydaqd/tmp-downgrade-execution-tests`, run `53077254320`
+    (commit `ef6a225`, base `88e520e`). Sixteen of 19 tests failed. Four test groups failed
+    for each principal (direct, group, owner, admin): execution denial, tool build, sandbox
+    credentials, and Craft config. The three guard tests passed.
+  - The evidence index does not record the run ID for the `e276391` integration job.
+- Not proven by this section:
+  - The revocation race (see the revocation guarantee below, and B6).
+  - EE behavior of the gate. The `ee_only` tests are deselected in MIT. No EE run was done.
+  - Frontend lint, format, and type-coverage checks. No local or CI run covers them
+    (see PROJECT_STATUS).
+  - Translation quality of the seven new locale keys. A native speaker has not reviewed them.
+    `tools/i18n/check_copy_changes.py` passed against `88e520e`.
+
+## MCP credentials and OAuth destinations
 
 - Credentials are RAW_SECRET. This covers MCP API keys, configured headers, OAuth
   access tokens, refresh tokens, and client secrets. A grant needs purpose
@@ -328,16 +387,17 @@ and the trust-mutation lock protocol. This is not a claim about the whole produc
   Probe run `53059473766` (with the fix) passes it.
 - Not tested: a revival by an EE restriction. The EE override is not in this checkout.
 - Outbound authorization does not read MCP grant rows. Tool egress uses the destination
-  grant tables through `hnydaqd_external_tool_blocked`. The sandbox credential path uses
-  the destination grants and then `user_can_access_mcp_server`. Rows can only widen
+  grant tables through `hnydaqd_external_tool_blocked`. The sandbox credential path checks
+  the destination grants, then `user_can_execute_mcp_server`. Rows can only widen
   credential use inside the sandbox path. They cannot open an egress destination.
-- MCP access checks. Each tool build checks access for every persona, custom agents
-  included. Each execution checks access again in a short session (`MCPTool._run`).
-  The sandbox resolver checks access on each credential resolve. Attaching a tool to an
-  agent checks access once (`persona.py`). Existing attachments are not rechecked there.
+- MCP execution checks. Each tool build checks execution access for every persona, custom
+  agents included (`tool_constructor.py`). Each execution checks it again in a short
+  session (`MCPTool._user_still_has_access`). The sandbox resolver checks it before each
+  credential resolve. Attaching a tool to an agent checks visibility once (`persona.py`).
+  Existing attachments are not rechecked there.
 - Revocation guarantee for an MCP tool call, in the order the code runs:
-  1. Access read, `MCPTool._user_still_has_access`. This is the linearization point for
-     access. A revocation committed before this read denies the call.
+  1. Execution-access read, `MCPTool._user_still_has_access`. This is the linearization
+     point for execution access. A revocation committed before this read denies the call.
   2. Destination grant read, `recheck_tool_egress`.
   3. SSE OAuth refresh, when it applies. This is a network call.
   4. Credential grant read, `recheck_credential_egress`.
@@ -349,22 +409,27 @@ and the trust-mutation lock protocol. This is not a claim about the whole produc
   Revocation does not cancel a request that has already left. The claim is limited to
   calls that start their access read after the revocation commits.
 - Downgrade from EE to MIT. Verified in code:
-  - `_add_mcp_server_access_filter` grants access through public, a direct row, group
-    membership, the owner email, or the admin bypass. Persisted rows keep granting access
-    in MIT. Visibility, attachment, the sandbox resolver, and tool calls use the same check.
+  - `_add_mcp_server_access_filter` grants visibility through public, a direct row, group
+    membership, the owner email, or the admin bypass. In MIT, persisted rows keep granting
+    visibility. Execution does not use this filter in MIT (see MCP execution gate).
   - In MIT, `_apply_mcp_server_access` rejects any change that keeps a server private
     (`EE_REQUIRED`). An admin cannot narrow a restricted server in MIT. The options are to
     make it public (access widens to all users) or to delete it (owner or admin, `MANAGE_ACTIONS`).
   - Loading EE code does not unlock paid features. Features are gated on the license
     (`set_is_ee_if_available`). Behavior under a lapsed license is not verified.
-  - Policy is not decided. A fail-closed guard is proposed: in MIT, a restricted server
-    grants nothing to non-admin users. Probe run `53074148601` (commit `0470381`, branch `hnydaqd/tmp-downgrade-probe`)
-    pins that target. It is expected to fail on the current code. No guard is on the sprint branch.
+  - MIT execution policy is decided and implemented. A restricted (non-public) server
+    grants no execution in MIT, to every user, admins included. Fail-before: probe branch
+    `hnydaqd/tmp-downgrade-execution-tests`, run `53077254320` (commit `ef6a225`, base
+    `88e520e`). Sixteen of 19 tests failed. The three guard tests passed. On `e276391`, all 19
+    pass in `ci_integ_e276391.txt`. The tests seed restricted rows directly. No EE run was done.
 - Regression tests in `test_mcp_execution_postgres.py`: `test_revoked_access_stops_an_installed_tool`
   and `test_custom_agent_builds_no_tool_without_access`. They run in the HNYDAQD Onyx
   integration job. Fail-before: run `53063289549` (branch `hnydaqd/tmp-tool-revocation-fail`)
   fails exactly these two tests. Pass: run `53063292149` (branch `hnydaqd/tmp-tool-revocation-pass`)
   passes them. The unit test double `mcp_access_allowed` covers the tools unit tests only.
+  The execution gate also has these PostgreSQL suites: `test_mcp_execution_gate_routes_postgres.py`,
+  `test_mcp_execution_http_postgres.py`, and `test_mcp_downgrade_execution_postgres.py`.
+  Their results are in MCP execution gate (MIT).
 - Strict typing: the upstream `mypy-check` job runs `ty check`, not mypy. This run did not
   execute `ty`. The `ty` binary is not installed, and runtime dependencies are missing.
   Network access is off, so nothing was installed. Strict typing is not verified.
