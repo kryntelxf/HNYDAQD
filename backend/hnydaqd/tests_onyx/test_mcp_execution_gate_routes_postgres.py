@@ -24,10 +24,12 @@ from hnydaqd.tests_onyx.test_mcp_downgrade_execution_postgres import (
 )
 from hnydaqd.tests_onyx.test_mcp_execution_postgres import _persisted_server
 from onyx.db.enums import MCPAuthenticationType
+from onyx.db.mcp import upsert_user_connection_config, user_can_execute_mcp_server
 from onyx.error_handling.error_codes import OnyxErrorCode
 from onyx.error_handling.exceptions import OnyxError
 from onyx.server.features.mcp import api, credentials
 from onyx.server.features.mcp.models import (
+    MCPConnectionData,
     MCPConnectionStatus,
     MCPSetupRequest,
     MCPUserCredentialsRequest,
@@ -152,27 +154,34 @@ def test_setup_for_existing_restricted_server_denied_before_outbound(
     outbound.assert_not_called()
 
 
-def test_execution_gate_keeps_public_server_for_member(db: Session) -> None:
-    """Regression guard: a public server keeps the existing execution path."""
+def test_execution_gate_allows_public_server_for_member(db: Session) -> None:
+    """Public servers stay executable for a member with no grant."""
     url = new_endpoint()
     server = _persisted_server(db, url, public=True)
     member = _member(db)
 
+    assert user_can_execute_mcp_server(member, server.id, db) is True
     api._ensure_mcp_execution(server.id, member, db)  # noqa: SLF001
 
 
 @pytest.mark.parametrize("case", PRINCIPALS)
-def test_status_reads_no_credentials_for_restricted_server(
+def test_status_keeps_stored_credential_state_for_restricted_server(
     db: Session, case: str
 ) -> None:
-    """Status reads stored credentials, so it checks execution access first."""
+    """Policy does not change the reported credential state. A stored credential
+    still reads as connected, and the policy flag is reported separately."""
     url = new_endpoint()
     _grants(db, url)
     server = _persisted_server(db, url, public=False)
     user = _restricted_principal(db, server, case)
+    upsert_user_connection_config(
+        server_id=server.id,
+        user_email=user.email,
+        config_data=MCPConnectionData(headers={"Authorization": "Bearer synthetic"}),
+        db_session=db,
+    )
+    db.commit()
 
-    with patch.object(credentials, "resolve_mcp_credentials") as resolve:
-        status = credentials.user_connection_status(server, user, db)
+    status = credentials.user_connection_status(server, user, db)
 
-    assert status is MCPConnectionStatus.NOT_CONNECTED
-    resolve.assert_not_called()
+    assert status is MCPConnectionStatus.CONNECTED
