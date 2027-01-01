@@ -60,6 +60,10 @@ def _find_slides(directory: Path) -> list[str]:
     return [str(s) for s in slides]
 
 
+# Artifact roots a session-scoped preview may read (G4, mirrors SERVABLE_ROOTS).
+PREVIEW_SERVABLE_ROOTS: tuple[str, ...] = ("outputs", "attachments")
+
+
 def main() -> None:
     parser: argparse.ArgumentParser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("document_path", type=Path)
@@ -75,6 +79,10 @@ def main() -> None:
     if session_root is not None and (
         not document_path.resolve().is_relative_to(session_root.resolve())
         or not cache_dir.resolve().is_relative_to(session_root.resolve())
+        or not any(
+            document_path.resolve().is_relative_to((session_root / root).resolve())
+            for root in PREVIEW_SERVABLE_ROOTS
+        )
     ):
         print("ERROR_ACCESS_DENIED")
         return

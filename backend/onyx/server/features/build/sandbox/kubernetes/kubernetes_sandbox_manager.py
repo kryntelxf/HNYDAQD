@@ -73,7 +73,8 @@ from onyx.server.features.build.configs import (
     SANDBOX_SERVICE_ACCOUNT_NAME,
 )
 from onyx.server.features.build.sandbox.artifact_paths import (
-    artifact_guard_script,
+    artifact_guard_argv,
+    decode_guard_bytes,
     normalize_servable_path,
 )
 from onyx.server.features.build.sandbox.base import (
@@ -2289,8 +2290,8 @@ echo "{SESSION_CONFIG_COMPLETE_SENTINEL}"
         """Read an artifact, judged after symlinks resolve inside the pod (G4)."""
         relative = normalize_servable_path(path)
         pod_name = self._get_pod_name(str(sandbox_id))
-        script = artifact_guard_script(
-            f"/workspace/sessions/{session_id}", relative, emit_bytes=True
+        argv = artifact_guard_argv(
+            f"/workspace/sessions/{session_id}", relative, mode="bytes"
         )
         try:
             resp = k8s_stream(
@@ -2298,7 +2299,7 @@ echo "{SESSION_CONFIG_COMPLETE_SENTINEL}"
                 name=pod_name,
                 namespace=self._namespace,
                 container=_SANDBOX_CONTAINER_NAME,
-                command=["/bin/sh", "-c", script],
+                command=argv,
                 stderr=True,
                 stdin=False,
                 stdout=True,
@@ -2307,13 +2308,7 @@ echo "{SESSION_CONFIG_COMPLETE_SENTINEL}"
         except ApiException as e:
             raise RuntimeError(f"Failed to read file: {e}") from e
 
-        if "ERROR_NOT_FOUND" in resp:
-            raise ValueError(f"File not found: {path}")
-        try:
-            return base64.b64decode(resp.strip())
-        except binascii.Error as e:
-            logger.error("Failed to decode base64 content: %s", e)
-            raise RuntimeError(f"Failed to decode file content: {e}") from e
+        return decode_guard_bytes(resp, path)
 
     def get_webapp_url(self, sandbox_id: UUID, port: int) -> str:
         """Get the webapp URL for a session's Next.js server.

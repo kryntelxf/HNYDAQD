@@ -103,7 +103,8 @@ from onyx.server.features.build.configs import (
     SANDBOX_PROXY_PORT,
 )
 from onyx.server.features.build.sandbox.artifact_paths import (
-    artifact_guard_script,
+    artifact_guard_argv,
+    decode_guard_bytes,
     normalize_servable_path,
 )
 from onyx.server.features.build.sandbox.base import (
@@ -2009,22 +2010,15 @@ fi
         """Read an artifact, judged after symlinks resolve inside the container (G4)."""
         relative = normalize_servable_path(path)
         container = self._require_container(sandbox_id)
-        script = artifact_guard_script(
-            f"{SESSIONS_ROOT}/{session_id}", relative, emit_bytes=True
+        argv = artifact_guard_argv(
+            f"{SESSIONS_ROOT}/{session_id}", relative, mode="bytes"
         )
         try:
-            result = _run_in_container_as_sandbox_user(
-                container, ["/bin/sh", "-c", script], check=False
-            )
+            result = _run_in_container_as_sandbox_user(container, argv, check=False)
         except ExecError as e:
             raise RuntimeError(f"Failed to read file: {e}") from e
 
-        if "ERROR_NOT_FOUND" in result.stdout_text:
-            raise ValueError(f"File not found: {path}")
-        try:
-            return base64.b64decode(result.stdout_text.strip())
-        except binascii.Error as e:
-            raise RuntimeError(f"Failed to decode file content: {e}") from e
+        return decode_guard_bytes(result.stdout_text, path)
 
     def upload_file(
         self,
