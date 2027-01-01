@@ -175,7 +175,8 @@ def test_http_setup_existing_public_reaches_outbound_for_member(
         )
 
     outbound.assert_called_once()
-    assert response.json().get("error_code") != "UNAUTHORIZED"
+    # The sentinel raises after the gate, so the response is the 500 from that error.
+    assert response.status_code == 500
 
 
 # OAuth connect: denied before the outbound step.
