@@ -15297,6 +15297,10 @@
       },
       "slide": {
         "counter": "スライド {current} / {total}"
+      },
+      "unavailable": {
+        "title": "Preview is temporarily unavailable",
+        "description": "Preview access controls are not implemented yet. Your file is not affected."
       }
     },
     "previewTab": {

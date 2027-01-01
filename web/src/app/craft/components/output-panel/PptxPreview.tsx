@@ -14,6 +14,7 @@ import { SWR_KEYS } from "@/lib/swr-keys";
 import { cn } from "@opal/utils";
 import { SelectCard, Text } from "@opal/components";
 import { SvgFileText } from "@opal/icons";
+import { FetchError } from "@/lib/fetcher";
 import DocumentPreviewControls from "@/app/craft/components/output-panel/DocumentPreviewControls";
 import PreviewSidebar from "@/app/craft/components/output-panel/PreviewSidebar";
 import {
@@ -124,6 +125,9 @@ export default function PptxPreview({
   }
 
   if (error && !data) {
+    // 403 means preview access is not granted. Show a fixed message instead
+    // of the server's text, which may name policy internals.
+    const unavailable = error instanceof FetchError && error.status === 403;
     return (
       <Section
         height="full"
@@ -133,11 +137,11 @@ export default function PptxPreview({
       >
         <SvgFileText size={48} className="stroke-text-02" />
         <Text font="heading-section" color="text-03">
-          {t("error.title")}
+          {t(unavailable ? "unavailable.title" : "error.title")}
         </Text>
         <div className="text-center max-w-md">
           <Text font="secondary-body" color="text-02">
-            {error.message}
+            {unavailable ? t("unavailable.description") : error.message}
           </Text>
         </div>
       </Section>

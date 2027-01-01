@@ -8,6 +8,7 @@ import {
   fireEvent,
 } from "@tests/setup/test-utils";
 import PptxPreview from "@/app/craft/components/output-panel/PptxPreview";
+import { FetchError } from "@/lib/fetcher";
 import {
   fetchPptxPreview,
   type PptxPreviewResponse,
@@ -507,4 +508,56 @@ it("shows an image error and clears it when another slide loads", async () => {
   ).not.toBeInTheDocument();
   fireEvent.load(screen.getByRole("img"));
   expect(screen.getByRole("img")).toHaveClass("opacity-100");
+});
+
+it("shows a fixed unavailable message for a denied preview, not the server text", async () => {
+  jest
+    .mocked(fetchPptxPreview)
+    .mockRejectedValueOnce(
+      new FetchError("Access denied: preview is unavailable", 403, null)
+    );
+  render(
+    <SWRConfig value={{ shouldRetryOnError: false }}>
+      <PptxPreview
+        sessionId="denied-preview"
+        filePath="outputs/deck.pptx"
+        isActive
+      />
+    </SWRConfig>
+  );
+
+  expect(
+    await screen.findByText("Preview is temporarily unavailable")
+  ).toBeInTheDocument();
+  expect(
+    screen.getByText(
+      "Preview access controls are not implemented yet. Your file is not affected."
+    )
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByText("Access denied: preview is unavailable")
+  ).not.toBeInTheDocument();
+});
+
+it("keeps the generic error for other preview failures", async () => {
+  jest
+    .mocked(fetchPptxPreview)
+    .mockRejectedValueOnce(new FetchError("Conversion failed", 500, null));
+  render(
+    <SWRConfig value={{ shouldRetryOnError: false }}>
+      <PptxPreview
+        sessionId="failed-preview"
+        filePath="outputs/deck.pptx"
+        isActive
+      />
+    </SWRConfig>
+  );
+
+  expect(
+    await screen.findByText("Cannot preview presentation")
+  ).toBeInTheDocument();
+  expect(screen.getByText("Conversion failed")).toBeInTheDocument();
+  expect(
+    screen.queryByText("Preview is temporarily unavailable")
+  ).not.toBeInTheDocument();
 });
