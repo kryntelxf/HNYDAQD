@@ -23,8 +23,9 @@ from hnydaqd.tests_onyx.test_mcp_downgrade_execution_postgres import (
     _restricted_principal,
 )
 from hnydaqd.tests_onyx.test_mcp_execution_postgres import _persisted_server
+from onyx.db import mcp as mcp_db
 from onyx.db.enums import MCPAuthenticationType
-from onyx.db.mcp import upsert_user_connection_config, user_can_execute_mcp_server
+from onyx.db.mcp import upsert_user_connection_config
 from onyx.error_handling.error_codes import OnyxErrorCode
 from onyx.error_handling.exceptions import OnyxError
 from onyx.server.features.mcp import api, credentials
@@ -160,7 +161,7 @@ def test_execution_gate_allows_public_server_for_member(db: Session) -> None:
     server = _persisted_server(db, url, public=True)
     member = _member(db)
 
-    assert user_can_execute_mcp_server(member, server.id, db) is True
+    assert mcp_db.user_can_execute_mcp_server(member, server.id, db) is True
     api._ensure_mcp_execution(server.id, member, db)  # noqa: SLF001
 
 
