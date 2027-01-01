@@ -105,7 +105,9 @@ from onyx.server.features.build.configs import (
 from onyx.server.features.build.sandbox.artifact_paths import (
     artifact_guard_argv,
     decode_guard_bytes,
+    listing_argv,
     normalize_servable_path,
+    parse_listing_output,
 )
 from onyx.server.features.build.sandbox.base import (
     SandboxManager,
@@ -1885,27 +1887,37 @@ fi
     ) -> list[FilesystemEntry]:
         container = self._require_container(sandbox_id)
         clean_path = _sanitize_relative_path(path)
-        target_path = f"{SESSIONS_ROOT}/{session_id}/{clean_path}"
-        quoted = shlex.quote(target_path)
+        argv = listing_argv(
+            f"{SESSIONS_ROOT}/{session_id}", clean_path, MANAGED_USER_LIBRARY_PATH
+        )
 
         try:
-            result = _run_in_container_as_sandbox_user(
-                container,
-                [
-                    "/bin/sh",
-                    "-c",
-                    f"ls -la --time-style=+%s {quoted}/ 2>/dev/null || echo 'ERROR_NOT_FOUND'",
-                ],
-                check=False,
-            )
+            result = _run_in_container_as_sandbox_user(container, argv, check=False)
         except ExecError as e:
             raise RuntimeError(f"Failed to list directory: {e}") from e
 
-        output = result.stdout_text
-        if "ERROR_NOT_FOUND" in output:
-            raise ValueError(f"Path not found or not a directory: {path}")
+        # A non-zero exit means the guard did not run. It is never an empty listing.
+        if result.exit_code != 0:
+            raise RuntimeError(f"Listing guard failed with exit {result.exit_code}")
 
-        entries = self._parse_ls_output(output, clean_path)
+        records = parse_listing_output(result.stdout_text, path)
+        base_path = "" if clean_path == "." else clean_path
+        entries: list[FilesystemEntry] = []
+        for record in records:
+            is_directory = record.kind == "d" or (
+                record.kind == "l" and record.target == MANAGED_USER_LIBRARY_PATH
+            )
+            entries.append(
+                FilesystemEntry(
+                    name=record.name,
+                    path=f"{base_path}/{record.name}".lstrip("/"),
+                    is_directory=is_directory,
+                    size=None if is_directory else record.size,
+                    mime_type=None
+                    if is_directory
+                    else mimetypes.guess_type(record.name)[0],
+                )
+            )
         return sorted(entries, key=lambda e: (not e.is_directory, e.name.lower()))
 
     def get_outputs_manifest(
@@ -1934,49 +1946,6 @@ fi
         except ExecError as e:
             raise RuntimeError(f"Failed to build outputs manifest: {e}") from e
         return OutputsManifestResponse.model_validate_json(result.stdout_text)
-
-    def _parse_ls_output(self, ls_output: str, base_path: str) -> list[FilesystemEntry]:
-        entries: list[FilesystemEntry] = []
-        for line in ls_output.strip().split("\n"):
-            if line.startswith("total") or not line:
-                continue
-            parts = line.split()
-            if len(parts) < 7:
-                continue
-            is_symlink = line.startswith("l")
-            link_target: str | None = None
-            if is_symlink and " -> " in line:
-                name_and_target = " ".join(parts[6:])
-                if " -> " in name_and_target:
-                    name, link_target = name_and_target.split(" -> ", 1)
-                else:
-                    name = parts[-1]
-            else:
-                name = " ".join(parts[6:])
-
-            if name in (".", ".."):
-                continue
-
-            is_directory = line.startswith("d") or (
-                is_symlink and link_target == MANAGED_USER_LIBRARY_PATH
-            )
-            size_str = parts[4]
-            try:
-                size = int(size_str) if not is_directory else None
-            except ValueError:
-                size = None
-            mime_type = mimetypes.guess_type(name)[0] if not is_directory else None
-            entry_path = f"{base_path}/{name}".lstrip("/")
-            entries.append(
-                FilesystemEntry(
-                    name=name,
-                    path=entry_path,
-                    is_directory=is_directory,
-                    size=size,
-                    mime_type=mime_type,
-                )
-            )
-        return entries
 
     def read_file(self, sandbox_id: UUID, session_id: UUID, path: str) -> bytes:
         container = self._require_container(sandbox_id)
