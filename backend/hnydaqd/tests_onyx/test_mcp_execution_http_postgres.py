@@ -9,13 +9,15 @@ execution may do. Stored credentials stay as they are.
 from collections.abc import Iterator
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from hnydaqd.tests_onyx.pg_grant_fixtures import new_endpoint, user_with
+from hnydaqd.tests_onyx.pg_grant_fixtures import new_endpoint
+from hnydaqd.tests_onyx.pg_support import make_user
 from hnydaqd.tests_onyx.test_mcp_api_outbound_postgres import _client
 from hnydaqd.tests_onyx.test_mcp_downgrade_execution_postgres import (
     PRINCIPALS,
@@ -50,11 +52,22 @@ def _mit_build() -> Iterator[None]:
         yield
 
 
+def _caller(db: Session, label: str, permissions: list[Permission]) -> User:
+    """A user with global permissions, set in memory as make_user does. HNYDAQD
+    assignment rows accept only HNYDAQD permissions, so they cannot carry these."""
+    user = make_user(f"{label}-{uuid4().hex[:8]}@example.com")
+    user.effective_permissions = [permission.value for permission in permissions]
+    db.add(user)
+    db.flush()
+    db.commit()
+    return user
+
+
 def _actor(db: Session, server: MCPServer, case: str, permission: Permission) -> User:
     """A caller who holds one legacy access path, with one permission."""
     if case == "admin":
         return _admin(db)
-    user = user_with(db, f"mcp-{case}", [permission])
+    user = _caller(db, f"mcp-{case}", [permission, Permission.BASIC_ACCESS])
     if case == "direct":
         _share(db, server, user)
     elif case == "group":
@@ -133,7 +146,9 @@ def test_http_setup_existing_public_reaches_outbound_for_member(
     url = new_endpoint()
     _grants(db, url)
     server = _persisted_server(db, url, public=True)
-    member = user_with(db, "mcp-member", [Permission.MANAGE_ACTIONS])
+    member = _caller(
+        db, "mcp-member", [Permission.MANAGE_ACTIONS, Permission.BASIC_ACCESS]
+    )
     body = MCPSetupRequest.model_construct(
         name="Public",
         server_url=url,
@@ -334,7 +349,7 @@ def test_craft_listing_keeps_public_server_usable_for_member(
     server = _persisted_server(db, url, public=True)
     server.oauth_authorization_endpoint = "https://auth.example.com/authorize"
     db.commit()
-    member = user_with(db, "mcp-member", [Permission.BASIC_ACCESS])
+    member = _caller(db, "mcp-member", [Permission.BASIC_ACCESS])
     upsert_user_connection_config(
         server_id=server.id,
         user_email=member.email,
