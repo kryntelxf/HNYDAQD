@@ -26,8 +26,9 @@ from hnydaqd.tests_onyx.test_mcp_execution_postgres import _persisted_server
 from onyx.db.enums import MCPAuthenticationType
 from onyx.error_handling.error_codes import OnyxErrorCode
 from onyx.error_handling.exceptions import OnyxError
-from onyx.server.features.mcp import api
+from onyx.server.features.mcp import api, credentials
 from onyx.server.features.mcp.models import (
+    MCPConnectionStatus,
     MCPSetupRequest,
     MCPUserCredentialsRequest,
     MCPUserOAuthConnectRequest,
@@ -35,6 +36,8 @@ from onyx.server.features.mcp.models import (
 from onyx.utils.variable_functionality import global_version
 
 pytestmark = pytest.mark.usefixtures("same_session", "tenant")
+
+EXECUTION_DENIED = "You do not have execution access to this MCP server."
 
 
 @pytest.fixture(autouse=True)
@@ -62,6 +65,8 @@ def test_save_credentials_denied_before_persist_or_probe(
         api.save_user_credentials(request, db, user)
 
     assert error.value.error_code is OnyxErrorCode.UNAUTHORIZED
+    # Visibility denials share the error code, so pin the gate's own message.
+    assert error.value.detail == EXECUTION_DENIED
     upsert.assert_not_called()
     probe.assert_not_called()
 
@@ -85,6 +90,8 @@ def test_oauth_connect_denied_before_outbound(db: Session, case: str) -> None:
         )
 
     assert error.value.error_code is OnyxErrorCode.UNAUTHORIZED
+    # Visibility denials share the error code, so pin the gate's own message.
+    assert error.value.detail == EXECUTION_DENIED
     outbound.assert_not_called()
 
 
@@ -113,6 +120,8 @@ def test_oauth_callback_denied_before_code_exchange(db: Session, case: str) -> N
         asyncio.run(api.process_oauth_callback(request, db, user))
 
     assert error.value.error_code is OnyxErrorCode.UNAUTHORIZED
+    # Visibility denials share the error code, so pin the gate's own message.
+    assert error.value.detail == EXECUTION_DENIED
     exchange.assert_not_awaited()
 
 
@@ -138,6 +147,8 @@ def test_setup_for_existing_restricted_server_denied_before_outbound(
         api._validate_mcp_setup(request, user, db)  # noqa: SLF001
 
     assert error.value.error_code is OnyxErrorCode.UNAUTHORIZED
+    # Visibility denials share the error code, so pin the gate's own message.
+    assert error.value.detail == EXECUTION_DENIED
     outbound.assert_not_called()
 
 
@@ -148,3 +159,20 @@ def test_execution_gate_keeps_public_server_for_member(db: Session) -> None:
     member = _member(db)
 
     api._ensure_mcp_execution(server.id, member, db)  # noqa: SLF001
+
+
+@pytest.mark.parametrize("case", PRINCIPALS)
+def test_status_reads_no_credentials_for_restricted_server(
+    db: Session, case: str
+) -> None:
+    """Status reads stored credentials, so it checks execution access first."""
+    url = new_endpoint()
+    _grants(db, url)
+    server = _persisted_server(db, url, public=False)
+    user = _restricted_principal(db, server, case)
+
+    with patch.object(credentials, "resolve_mcp_credentials") as resolve:
+        status = credentials.user_connection_status(server, user, db)
+
+    assert status is MCPConnectionStatus.NOT_CONNECTED
+    resolve.assert_not_called()
