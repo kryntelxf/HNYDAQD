@@ -52,11 +52,12 @@ async def test_on_after_request_verify_binds_address_owner_tenant(
     )
 
     assert seen == [TENANT_ID, TENANT_ID, TENANT_ID]
-    # Single-tenant resolves through the same call, so pin the noop default.
+    # The lookup takes no default. The single-tenant default schema is applied
+    # by resolve_email_tenant, and multi-tenant never falls back to it.
     mock_fetch.assert_called_once_with(
         "onyx.db.user_tenant_mapping",
         "get_tenant_id_for_email",
-        POSTGRES_DEFAULT_SCHEMA,
+        None,
     )
 
 
@@ -87,3 +88,77 @@ async def test_on_after_request_verify_resets_tenant_after_send_failure(
         )
 
     assert CURRENT_TENANT_ID_CONTEXTVAR.get() == before
+
+
+async def _verify_with_mapping(
+    mapped: object,
+) -> tuple[MagicMock, MagicMock, MagicMock]:
+    """Run the verification hook in multi-tenant mode with a given lookup result."""
+    with (
+        patch("onyx.auth.users.EMAIL_CONFIGURED", True),
+        patch("onyx.auth.users.MULTI_TENANT", True),
+        patch("onyx.auth.users.verify_email_domain"),
+        patch(
+            "onyx.auth.users.get_security_settings",
+            return_value=MagicMock(valid_email_domains=[]),
+        ),
+        patch(
+            "onyx.auth.users.fetch_ee_implementation_or_noop",
+            return_value=lambda _email: mapped,
+        ),
+        patch("onyx.auth.users.get_user_count", new_callable=AsyncMock) as count,
+        patch("onyx.auth.users.send_user_verification_email") as send,
+        patch("onyx.auth.users.emit_audit_event") as audit,
+    ):
+        await UserManager(MagicMock()).on_after_request_verify(
+            MagicMock(id="u-1", email="user@example.com"), token="tok", request=None
+        )
+    return count, send, audit
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mapped", [None, POSTGRES_DEFAULT_SCHEMA, "not a schema!"])
+async def test_multi_tenant_unresolved_tenant_sends_nothing(mapped: object) -> None:
+    # Fail closed: no default-schema work, no email, no audit event.
+    count, send, audit = await _verify_with_mapping(mapped)
+
+    count.assert_not_called()
+    send.assert_not_called()
+    audit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_multi_tenant_valid_tenant_sends_in_that_tenant() -> None:
+    seen: list[str | None] = []
+
+    def record(*_args: object, **_kwargs: object) -> None:
+        seen.append(CURRENT_TENANT_ID_CONTEXTVAR.get())
+
+    with (
+        patch("onyx.auth.users.EMAIL_CONFIGURED", True),
+        patch("onyx.auth.users.MULTI_TENANT", True),
+        patch("onyx.auth.users.verify_email_domain"),
+        patch(
+            "onyx.auth.users.get_security_settings",
+            return_value=MagicMock(valid_email_domains=[]),
+        ),
+        patch(
+            "onyx.auth.users.fetch_ee_implementation_or_noop",
+            return_value=lambda _email: TENANT_ID,
+        ),
+        patch(
+            "onyx.auth.users.get_user_count",
+            new_callable=AsyncMock,
+            return_value=1,
+        ),
+        patch(
+            "onyx.auth.users.send_user_verification_email", side_effect=record
+        ) as send,
+        patch("onyx.auth.users.emit_audit_event"),
+    ):
+        await UserManager(MagicMock()).on_after_request_verify(
+            MagicMock(id="u-1", email="user@example.com"), token="tok", request=None
+        )
+
+    send.assert_called_once()
+    assert seen == [TENANT_ID]
