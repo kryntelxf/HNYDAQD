@@ -60,17 +60,35 @@ def test_public_share_never_exposes_a_protected_session() -> None:
         }, f"{name} must exclude protected sessions from PUBLIC shares"
 
 
+def _is_provenance_guard(test: ast.expr) -> bool:
+    """True for ``raw_session_id is None or raw_message_id is None``.
+
+    Matches the guard by meaning: an OR of ``is None`` checks that covers both
+    provenance keys. The guard's exact Python shape may change.
+    """
+    if not (isinstance(test, ast.BoolOp) and isinstance(test.op, ast.Or)):
+        return False
+    checked: set[str] = set()
+    for value in test.values:
+        if (
+            isinstance(value, ast.Compare)
+            and isinstance(value.left, ast.Name)
+            and len(value.ops) == 1
+            and isinstance(value.ops[0], ast.Is)
+            and len(value.comparators) == 1
+            and isinstance(value.comparators[0], ast.Constant)
+            and value.comparators[0].value is None
+        ):
+            checked.add(value.left.id)
+    return {"raw_session_id", "raw_message_id"} <= checked
+
+
 def test_legacy_unstamped_image_file_is_denied() -> None:
     body = _function(
         _tree("onyx/access/access.py"), "_user_can_access_chat_image_gen_file"
     )
     for node in ast.walk(body):
-        if (
-            isinstance(node, ast.If)
-            and isinstance(node.test, ast.Compare)
-            and isinstance(node.test.left, ast.Name)
-            and node.test.left.id == "raw_session_id"
-        ):
+        if isinstance(node, ast.If) and _is_provenance_guard(node.test):
             returns = [child for child in node.body if isinstance(child, ast.Return)]
             assert returns and isinstance(returns[0].value, ast.Constant)
             assert returns[0].value.value is False
