@@ -626,10 +626,9 @@ def _construct_tools_impl(
             mcp_tool_cache[db_tool_model.mcp_server_id] = None
             mcp_server = get_mcp_server_by_id(db_tool_model.mcp_server_id, db_session)
 
-            if (
-                configuration.persona_id == DEFAULT_PERSONA_ID
-                and not user_can_access_mcp_server(user, mcp_server.id, db_session)
-            ):
+            # Every persona, custom agents included, needs access to the server.
+            # Execution rechecks it again before credentials are used.
+            if not user_can_access_mcp_server(user, mcp_server.id, db_session):
                 continue
 
             # HNYDAQD: MCP servers talk to third parties. Check the granted destination.

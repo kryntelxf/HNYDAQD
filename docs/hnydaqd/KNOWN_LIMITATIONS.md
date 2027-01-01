@@ -331,9 +331,15 @@ and the trust-mutation lock protocol. This is not a claim about the whole produc
   grant tables through `hnydaqd_external_tool_blocked`. The sandbox credential path uses
   the destination grants and then `user_can_access_mcp_server`. Rows can only widen
   credential use inside the sandbox path. They cannot open an egress destination.
-- Custom agents check MCP access when a tool is attached. Existing tools keep running
-  after access is revoked (`persona.py`). Default chat checks access at each tool build.
-  This is upstream design. This change does not alter it.
+- MCP access is checked at three points. Each tool build checks it for every persona,
+  custom agents included. Each execution rechecks it in a short session before any
+  credential or argument leaves (`MCPTool._run`). The sandbox resolver checks it on each
+  credential resolve. A revoked user therefore loses an installed MCP tool at its next
+  call. Attaching a tool to an agent still checks access once, in `persona.py`, and
+  that check no longer keeps a revoked tool alive.
+- Regression tests in `test_mcp_execution_postgres.py`: `test_revoked_access_stops_an_installed_tool`
+  and `test_custom_agent_builds_no_tool_without_access`. They run in the HNYDAQD Onyx
+  integration job. The fail-before run is recorded in the commit message.
 - Strict typing: the upstream `mypy-check` job runs `ty check`, not mypy. This run did not
   execute `ty`. The `ty` binary is not installed, and runtime dependencies are missing.
   Network access is off, so nothing was installed. Strict typing is not verified.

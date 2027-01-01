@@ -15,6 +15,7 @@ from uuid import uuid4
 
 import pytest
 from mcp.types import CallToolResult, TextContent
+from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
 from hnydaqd.policy.connector_trust import DestinationPurpose
@@ -37,7 +38,7 @@ from onyx.db.enums import (
     MCPTransport,
     Permission,
 )
-from onyx.db.models import MCPServer, User
+from onyx.db.models import MCPServer, MCPServer__User, User
 from onyx.error_handling.error_codes import OnyxErrorCode
 from onyx.error_handling.exceptions import OnyxError
 from onyx.llm.interfaces import LLM
@@ -71,6 +72,19 @@ def _server(url: str) -> MCPServer:
     )
 
 
+def _persisted_server(db: Session, url: str, *, public: bool) -> MCPServer:
+    """A stored server, so the access recheck sees real rows."""
+    server = _server(url)
+    server.id = None
+    server.owner = f"owner-{uuid4().hex[:8]}@example.com"
+    server.name = f"Example-{uuid4().hex[:8]}"
+    server.is_public = public
+    db.add(server)
+    db.commit()
+    db.refresh(server)
+    return server
+
+
 def _credentials() -> ResolvedMCPCredentials:
     return ResolvedMCPCredentials(
         connection_config_id=None,
@@ -82,9 +96,9 @@ def _credentials() -> ResolvedMCPCredentials:
     )
 
 
-def _configuration(server: MCPServer) -> PersonaToolConfiguration:
+def _configuration(server: MCPServer, persona_id: int = 0) -> PersonaToolConfiguration:
     return PersonaToolConfiguration(
-        persona_id=0,
+        persona_id=persona_id,
         persona_name="Test agent",
         tools=[
             ToolConfiguration(
@@ -119,8 +133,16 @@ def _construct(
     server: MCPServer,
     user: User,
     credentials: ResolvedMCPCredentials | None = None,
+    *,
+    check_access: bool = True,
+    persona_id: int = 0,
 ) -> tuple[dict[int, list[Any]], MagicMock]:
     """Build tools the way a chat turn does. Returns the tools and the resolver spy."""
+    access = (
+        patch(f"{MODULE}.user_can_access_mcp_server", return_value=True)
+        if check_access
+        else contextlib.nullcontext()
+    )
     with (
         patch(f"{MODULE}.get_current_search_settings"),
         patch(f"{MODULE}.get_default_document_index"),
@@ -131,10 +153,10 @@ def _construct(
         ) as resolve,
         patch(f"{MODULE}.get_mcp_server_user_preferences", return_value={}),
         patch(f"{MODULE}.get_tool_user_preferences", return_value={}),
-        patch(f"{MODULE}.user_can_access_mcp_server", return_value=True),
+        access,
     ):
         tools = construct_tools(
-            configuration=_configuration(server),
+            configuration=_configuration(server, persona_id),
             user=user,
             llm=MagicMock(spec=LLM),
             db_session=db,
@@ -251,7 +273,7 @@ def test_authorized_server_resolves_then_executes(db: Session) -> None:
     grant(db, manager, "mcp", url)
     grant_credential(db, manager, url)
 
-    tools, resolve = _construct(db, _server(url), member)
+    tools, resolve = _construct(db, _persisted_server(db, url, public=True), member)
     resolve.assert_called_once()
     tool = tools[1][0]
 
@@ -274,7 +296,7 @@ def test_revocation_after_construction_stops_execution(db: Session) -> None:
     url = new_endpoint()
     grant(db, manager, "mcp", url)
     grant_credential(db, manager, url)
-    tools, resolve = _construct(db, _server(url), member)
+    tools, resolve = _construct(db, _persisted_server(db, url, public=True), member)
     tool = tools[1][0]
     resolve.assert_called_once()
 
@@ -295,7 +317,7 @@ def test_credential_revocation_after_construction_stops_execution(db: Session) -
     url = new_endpoint()
     grant(db, manager, "mcp", url)
     grant_credential(db, manager, url)
-    tools, resolve = _construct(db, _server(url), member)
+    tools, resolve = _construct(db, _persisted_server(db, url, public=True), member)
     tool = tools[1][0]
     resolve.assert_called_once()
 
@@ -306,6 +328,72 @@ def test_credential_revocation_after_construction_stops_execution(db: Session) -
 
     assert result.is_error is True
     call.assert_not_called()
+
+
+# Access revoked after construction: the installed tool must not reach the server.
+
+
+def _share(db: Session, server: MCPServer, user: User) -> None:
+    db.add(MCPServer__User(mcp_server_id=server.id, user_id=user.id))
+    db.commit()
+
+
+def _unshare(db: Session, server: MCPServer, user: User) -> None:
+    db.execute(
+        delete(MCPServer__User).where(
+            MCPServer__User.mcp_server_id == server.id,
+            MCPServer__User.user_id == user.id,
+        )
+    )
+    db.commit()
+
+
+def test_revoked_access_stops_an_installed_tool(db: Session) -> None:
+    manager = user_with(db, "mcp-manager", [Permission.HNYDAQD_DESTINATION_AUTH_MANAGE])
+    member = _member(db)
+    url = new_endpoint()
+    grant(db, manager, "mcp", url)
+    grant_credential(db, manager, url)
+    server = _persisted_server(db, url, public=False)
+    _share(db, server, member)
+    tools, resolve = _construct(db, server, member)
+    tool = tools[1][0]
+
+    # Control: while access holds, the call reaches the server.
+    with patch(
+        CALL,
+        return_value=CallToolResult(content=[TextContent(type="text", text="ok")]),
+    ) as call:
+        assert _run(tool).is_error is False
+    call.assert_called_once()
+
+    _unshare(db, server, member)
+
+    with patch(CALL) as call:
+        result = _run(tool)
+
+    assert result.is_error is True
+    call.assert_not_called()
+    assert resolve.call_count == 1
+
+
+def test_custom_agent_builds_no_tool_without_access(db: Session) -> None:
+    """Custom agents face the same access check at build time as the default agent."""
+    manager = user_with(db, "mcp-manager", [Permission.HNYDAQD_DESTINATION_AUTH_MANAGE])
+    member = _member(db)
+    url = new_endpoint()
+    grant(db, manager, "mcp", url)
+    grant_credential(db, manager, url)
+    server = _persisted_server(db, url, public=False)
+
+    tools, resolve = _construct(db, server, member, check_access=False, persona_id=1)
+    assert _mcp_tools(tools) == []
+    resolve.assert_not_called()
+
+    # Control: the same custom agent gets the tool once access is granted.
+    _share(db, server, member)
+    tools, _ = _construct(db, server, member, check_access=False, persona_id=1)
+    assert _mcp_tools(tools) != []
 
 
 # Sandbox resolver: the destination check runs before credentials are resolved.
@@ -400,8 +488,8 @@ REFRESH = (
 )
 
 
-def _sse_oauth_server(url: str) -> MCPServer:
-    server = _server(url)
+def _sse_oauth_server(db: Session, url: str) -> MCPServer:
+    server = _persisted_server(db, url, public=True)
     server.transport = MCPTransport.SSE
     server.auth_type = MCPAuthenticationType.OAUTH
     return server
@@ -444,7 +532,7 @@ def test_sse_refresh_outcome_never_falls_back_to_expired_token(
     grant(db, manager, "mcp", url)
     grant_credential(db, manager, url)
     expires_at = time.time() + 3600 if token_valid else time.time() - 60
-    server = _sse_oauth_server(url)
+    server = _sse_oauth_server(db, url)
     tools, _ = _construct(db, server, member, _oauth_credentials(expires_at))
     tool = tools[1][0]
 
