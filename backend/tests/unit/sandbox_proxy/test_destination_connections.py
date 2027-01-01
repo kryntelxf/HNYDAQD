@@ -475,6 +475,12 @@ def test_private_mcp_http_enforces_path_credentials_and_policy(
             monkeypatch.setattr(
                 mcp_server, "user_can_execute_mcp_server", lambda *_args: True
             )
+            # Destination grants have their own tests; this one checks the HTTP path.
+            monkeypatch.setattr(
+                mcp_server,
+                "_sandbox_mcp_blocked",
+                lambda *_args, **_kwargs: False,
+            )
             credentials = MagicMock(
                 return_value=ResolvedMCPCredentials(
                     connection_config_id=1,
