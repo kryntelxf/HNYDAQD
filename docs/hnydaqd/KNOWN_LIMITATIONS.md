@@ -112,12 +112,27 @@ Separate open issue (not fixed, cause not investigated):
   before the permission dependency are recorded with a credential hash instead
   (`hnydaqd/audit/admin_actions.py`). A named actor is the Onyx user id, so this
   record links to the account but not to a person's identity outside Onyx.
-- **Sandbox isolation itself.** Onyx documents Python/Bash sessions as having no
-  network access, enforced in the separate code-interpreter service. This
-  repository cannot verify that. The base compose runs that service as `root`
-  with the host Docker socket mounted (`docker-out-of-docker`); a sandbox escape
-  would therefore reach the host. Review or replace that mode before any
-  sensitive deployment.
+- **Sandbox isolation.** Configuration is verified by reading code and compose files.
+  No runtime isolation test has been run. Three components are separate:
+  - Craft per-user sandbox containers (`build_container_create_kwargs` in
+    `backend/onyx/server/features/build/sandbox/docker/docker_sandbox_manager.py`).
+    They do not mount the Docker socket. They set `cap_drop=ALL`,
+    `no-new-privileges`, and `privileged=False`. They have no host bind mounts.
+    In proxy mode, init runs as root and then drops to UID 1000.
+  - Docker socket on control-plane services. The craft overlay
+    (`deployment/docker_compose/docker-compose.craft.yml`) mounts the host Docker socket
+    into `api_server`, `background`, and `sandbox-proxy`. The compose file states that this
+    is root-equivalent on the host. The `sandbox-proxy` mount is read-only, but a read-only
+    bind does not restrict Docker API calls over a socket. `sandbox-proxy` sits on the
+    sandbox bridge, and sandboxes send their egress traffic to it. A flaw in its request
+    handling would therefore be a path from sandbox code to the host. No such flaw is
+    confirmed, and no exploit was run.
+  - Code-interpreter service. The base compose (`deployment/docker_compose/docker-compose.yml`,
+    service `code-interpreter`) runs as `root` and mounts the host Docker socket for the
+    `docker-out-of-docker` mode. The service is not on the sandbox bridge. The base and prod
+    compose files publish no port. The dev file publishes port 8000. The Python client
+    (`code_interpreter_client.py`) sends no authentication header. Whether the service
+    enforces authentication, and which network peers can reach it, is not verified here.
 - MCP/tool-result handling was assessed architecturally (authorization never
   depends on model output), not by reading every result-handling code path.
   There is no content-level prompt-injection detection.

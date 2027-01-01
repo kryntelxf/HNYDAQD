@@ -50,7 +50,10 @@ Remaining, beyond Tier A:
   This needs an intellectual-property lawyer.
 - Decide on encryption: wire it to real storage with a KMS, or keep the claim
   "not implemented" and rely on host/volume encryption.
-- Review or replace the code-interpreter deployment mode (root + Docker socket).
+- Review the Docker socket mounts on `api_server`, `background`, and `sandbox-proxy` (craft
+  overlay), and on the base compose `code-interpreter` service. Decide on hardening, or on a
+  separate host for these services.
+- Add runtime tests for sandbox isolation. Existing tests check configuration only.
 - Cover remaining output surfaces (binary sandbox files, Slack, non-streaming).
 - Operational routine for audit anchors (create and store off-host).
 - Independent security review by people outside this project.
