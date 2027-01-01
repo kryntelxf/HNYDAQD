@@ -146,15 +146,29 @@ function buildAppFlyoutItems(
   const items: PlusMenuFlyoutItem[] = [
     ...sections.apps,
     ...sections.mcpServers,
-  ].map((entry) => ({
-    key: pickerEntryKey(entry),
-    icon: pickerEntryIcon(entry),
-    label: entry.name,
-    // Only MCP rows are labelled; apps are the default kind on this page.
-    description: entry.kind === "mcp" ? t("mcpServer.description") : undefined,
-    rightContent: connectHint(entry.authenticated),
-    onSelect: () => onSelectEntry(entry),
-  }));
+  ].map((entry) => {
+    // A policy-blocked server shows its block, never a connect or use action.
+    const blocked = entry.kind === "mcp" && entry.policyBlocked;
+    return {
+      key: pickerEntryKey(entry),
+      icon: pickerEntryIcon(entry),
+      label: entry.name,
+      // Only MCP rows are labelled; apps are the default kind on this page.
+      description:
+        entry.kind === "mcp" ? t("mcpServer.description") : undefined,
+      rightContent: blocked ? (
+        <Text font="secondary-body" color="text-03">
+          {t("mcpServer.blockedByPolicy")}
+        </Text>
+      ) : (
+        connectHint(entry.authenticated)
+      ),
+      onSelect: () => {
+        if (blocked) return;
+        onSelectEntry(entry);
+      },
+    };
+  });
 
   return items.length > 0
     ? items

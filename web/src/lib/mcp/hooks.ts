@@ -223,6 +223,8 @@ export function useMcpAuthentication(
       MCPConnectionStatus.REAUTH_REQUIRED
   ) {
     if (loadingServerId !== null) return;
+    // Policy blocks this server for the user. Starting auth would not make it usable.
+    if (server.policy_blocked) return;
     const flow = getMcpAuthenticationFlow(server);
     if (!flow) return;
     setAuthenticationError(null);

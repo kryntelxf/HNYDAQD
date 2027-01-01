@@ -81,6 +81,7 @@
     }
   },
   "actions": {
+    "mcpServerPolicyBlocked": "Blocked by policy. This server cannot run for you. Your stored credentials are unchanged.",
     "actionButtons": {
       "authenticateButton": {
         "ariaLabel": "Set up authentication for {serverName}",
@@ -14959,7 +14960,8 @@
         "label": "Manage library…"
       },
       "mcpServer": {
-        "description": "MCP server"
+        "description": "MCP server",
+        "blockedByPolicy": "Blocked by policy"
       },
       "skills": {
         "label": "Skills"
@@ -15065,7 +15067,8 @@
     "inputBar": {
       "entryInfo": {
         "connected": "Connected",
-        "connectionRequired": "Connection required"
+        "connectionRequired": "Connection required",
+        "blockedByPolicy": "Blocked by policy. An administrator must change access to use this server."
       },
       "plusMenu": {
         "tooltip": "Add files or skills"

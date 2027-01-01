@@ -67,7 +67,9 @@ export default function MCPConnectionPrompt({
 
   const pendingServers = servers.filter((server) => {
     const status = server.connection_status;
+    // Policy blocks the server for this user. Connecting cannot fix that.
     return (
+      !server.policy_blocked &&
       (status === MCPConnectionStatus.NOT_CONNECTED ||
         status === MCPConnectionStatus.REAUTH_REQUIRED) &&
       getMcpAuthenticationFlow(server) !== null &&

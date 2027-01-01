@@ -160,6 +160,7 @@ export type MCPAuthenticationServer = Pick<
   | "auth_type"
   | "auth_performer"
   | "auth_template"
+  | "policy_blocked"
   | "connection_status"
   | "user_credentials"
   | "transport"
