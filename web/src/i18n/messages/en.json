@@ -12228,6 +12228,16 @@
   },
   "chat": {
     "mcpConnections": {
+      "blocked": {
+        "trigger": {
+          "label": "Tools blocked by policy ({count})",
+          "tooltip": "Your organization's policy blocks these tools. Contact an administrator."
+        },
+        "description": "Blocked by policy. Stored credentials are kept, but this server cannot run for you."
+      },
+      "unavailable": {
+        "description": "Status unavailable. Try again later."
+      },
       "trigger": {
         "label": "Tools need credentials ({count})",
         "tooltip": "Some tools are unavailable until you connect your account or add credentials."

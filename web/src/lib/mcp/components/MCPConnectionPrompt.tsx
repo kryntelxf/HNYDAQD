@@ -13,6 +13,7 @@ import type { ToolConfigurationHandle } from "@/lib/tools/hooks";
 import { useMcpAuthentication } from "@/lib/mcp/hooks";
 import { getMcpAuthenticationFlow } from "@/lib/mcp/auth";
 import { MCPConnectionStatus } from "@/lib/mcp/types";
+import { getMcpChatStatus } from "@/lib/mcp/chatStatus";
 import { oauthFailureDetail } from "@/lib/oauth/launch";
 import { MCPUserCredentialsContent } from "@/lib/mcp/components/MCPUserCredentialsModal";
 
@@ -84,19 +85,41 @@ export default function MCPConnectionPrompt({
   const needsReauthentication = pendingServers.some(
     (server) => server.connection_status === MCPConnectionStatus.REAUTH_REQUIRED
   );
+  // Attached and enabled, but policy blocks execution. Connecting cannot fix this.
+  const blockedServers = servers.filter(
+    (server) =>
+      getMcpChatStatus(server) === "policy_blocked" &&
+      agent.tools.some(
+        (tool) =>
+          tool.mcp_server_id === server.id &&
+          tool.enabled &&
+          !toolConfiguration.disabledToolIds.includes(tool.id)
+      )
+  );
   const visibleServers = servers.filter((server) =>
     openedServerIds.includes(server.id)
   );
+  const triggerLabel =
+    pendingServers.length > 0
+      ? t("trigger.label", { count: pendingServers.length })
+      : t("blocked.trigger.label", { count: blockedServers.length });
+  const triggerTooltip =
+    pendingServers.length > 0
+      ? t("trigger.tooltip")
+      : t("blocked.trigger.tooltip");
 
   function openConnections() {
-    setOpenedServerIds(pendingServers.map((server) => server.id));
+    setOpenedServerIds(
+      [...pendingServers, ...blockedServers].map((server) => server.id)
+    );
     // Let open popovers dismiss on this click before the modal traps focus.
     window.setTimeout(() => setOpen(true), 0);
   }
 
   return (
     <>
-      {pendingServers.length > 0 && toolConfiguration.ready && (
+      {(pendingServers.length > 0 || blockedServers.length > 0) &&
+        toolConfiguration.ready && (
         <div className="ps-1">
           <div
             className={cn(
@@ -118,13 +141,13 @@ export default function MCPConnectionPrompt({
               prominence="tertiary"
               size="md"
               responsiveHideText
-              tooltip={open ? undefined : t("trigger.tooltip")}
-              aria-label={t("trigger.label", { count: pendingServers.length })}
+              tooltip={open ? undefined : triggerTooltip}
+              aria-label={triggerLabel}
               disabled={disabled}
               onClick={openConnections}
               aria-haspopup="dialog"
             >
-              {t("trigger.label", { count: pendingServers.length })}
+              {triggerLabel}
             </Button>
           </div>
         </div>
@@ -187,10 +210,13 @@ export default function MCPConnectionPrompt({
             <Modal.Body gap={3}>
               <div className="flex w-full flex-col gap-2">
                 {visibleServers.map((server) => {
-                  const status = server.connection_status;
-                  const connected = status === MCPConnectionStatus.CONNECTED;
+                  const chatStatus = getMcpChatStatus(server);
+                  const connected = chatStatus === "ready";
+                  const blocked = chatStatus === "policy_blocked";
+                  const unavailable = chatStatus === "unavailable";
                   const reconnect =
-                    status === MCPConnectionStatus.REAUTH_REQUIRED;
+                    server.connection_status ===
+                    MCPConnectionStatus.REAUTH_REQUIRED;
                   const connecting = loadingServerId === server.id;
                   return (
                     <div
@@ -203,11 +229,17 @@ export default function MCPConnectionPrompt({
                         color={connected ? "success" : "default"}
                         title={server.name}
                         description={
-                          connected ? t("connected.label") : undefined
+                          connected
+                            ? t("connected.label")
+                            : blocked
+                              ? t("blocked.description")
+                              : unavailable
+                                ? t("unavailable.description")
+                                : undefined
                         }
                         padding={2}
                         rightChildren={
-                          !connected && (
+                          chatStatus === "not_connected" && (
                             <div className="flex items-center pe-1">
                               <Button
                                 prominence="primary"
