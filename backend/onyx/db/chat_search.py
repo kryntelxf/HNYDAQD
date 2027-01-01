@@ -7,6 +7,7 @@ from sqlalchemy.sql.expression import ColumnClause
 
 from onyx.db.chat import visible_chat_messages_filter
 from onyx.db.models import ChatMessage, ChatSession
+from onyx.db.release_state_filters import release_display_filter
 
 
 def search_chat_sessions(
@@ -65,6 +66,9 @@ def search_chat_sessions(
     ]
     if user_id is not None:
         base_conditions.append(ChatSession.user_id == user_id)
+    else:
+        # Cross-user search never matches protected sessions (B4).
+        base_conditions.append(ChatSession.protected_context.is_(False))
     if not include_deleted:
         base_conditions.append(ChatSession.deleted.is_(False))
 
@@ -84,6 +88,8 @@ def search_chat_sessions(
         .join(ChatSession, ChatMessage.chat_session_id == ChatSession.id)
         .where(*base_conditions)
         .where(visible_chat_messages_filter())
+        # Release check runs before matching, so unreleased text never matches (B4, SD-019).
+        .where(release_display_filter())
         .where(message_tsv.op("@@")(ts_query))
     )
 

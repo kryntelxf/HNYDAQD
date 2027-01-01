@@ -52,6 +52,10 @@ from onyx.server.features.mcp.credentials import (
     mcp_oauth_setup_mode,
     mcp_token_expired,
 )
+from onyx.server.features.mcp.hnydaqd_outbound import (
+    require_mcp_credentials,
+    require_oauth_destination,
+)
 from onyx.server.features.mcp.models import (
     MCPConnectionData,
     MCPOAuthFlowState,
@@ -721,6 +725,24 @@ class OnyxOAuthClientProvider(OAuthClientProvider):
         # invalid_grant discard against wiping a concurrently stored grant.
         self.redeemed_refresh_token: str | None = None
 
+    def _authorize_outbound(self, request: httpx.Request) -> None:
+        """Authorize the exact URL of every request before it leaves the process.
+
+        The MCP resource is a separate destination. A request there that carries
+        an Authorization header sends a bearer token, so it needs a CREDENTIAL
+        grant. An unauthenticated request there needs no extra grant here; the tool
+        gate already covers it. Every other URL (token, refresh, registration,
+        metadata, and any host found through metadata) needs its own OAUTH grant.
+        """
+        if str(request.url).rstrip("/") == self.context.server_url.rstrip("/"):
+            if "authorization" in request.headers:
+                require_mcp_credentials(
+                    server_url=self.context.server_url,
+                    tool_label="mcp_oauth_resource",
+                )
+            return
+        require_oauth_destination(str(request.url))
+
     async def async_auth_flow(
         self, request: httpx.Request
     ) -> AsyncGenerator[httpx.Request, httpx.Response]:
@@ -757,6 +779,7 @@ class OnyxOAuthClientProvider(OAuthClientProvider):
                             and self.context.can_refresh_token()
                         ):
                             refresh_request = await self._refresh_token()
+                            self._authorize_outbound(refresh_request)
                             refresh_response = yield refresh_request
                             await self._handle_refresh_response(refresh_response)
                 except CacheLockAcquisitionError:
@@ -771,6 +794,7 @@ class OnyxOAuthClientProvider(OAuthClientProvider):
         try:
             pending = await sdk_flow.__anext__()
             while True:
+                self._authorize_outbound(pending)
                 try:
                     pending = await sdk_flow.asend((yield pending))
                 except StopAsyncIteration:
@@ -861,6 +885,7 @@ class OnyxOAuthClientProvider(OAuthClientProvider):
             code_verifier,
             token_data={"resource": resource} if resource else None,
         )
+        self._authorize_outbound(token_request)
 
         try:
             async with mcp_ssrf_httpx_client_factory(
@@ -924,6 +949,7 @@ class OnyxOAuthClientProvider(OAuthClientProvider):
             return current_tokens
 
         refresh_request = await self._refresh_token()
+        self._authorize_outbound(refresh_request)
         async with mcp_ssrf_httpx_client_factory(
             timeout=httpx.Timeout(_REFRESH_POST_TIMEOUT_S)
         ) as client:

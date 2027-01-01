@@ -18,7 +18,9 @@ from hnydaqd.providers.router import ProviderRoutingError
 
 class CountingLLM:
     def __init__(self, provider):
-        self.config = SimpleNamespace(model_provider=provider, max_input_tokens=100000)
+        self.config = SimpleNamespace(
+            model_provider=provider, api_base=None, max_input_tokens=100000
+        )
         self.calls = 0
 
     def invoke(self, request, context=None):
@@ -113,20 +115,22 @@ def test_unknown_provider_is_external_and_blocks_raw_secret() -> None:
     assert llm.calls == 0
 
 
-# INTERNAL follows provider policy: allowed on an external provider.
-def test_internal_document_is_processed_on_external_provider() -> None:
+# Without a connector binding, the level is unknown, so the document is RAW_SECRET.
+# An INTERNAL label cannot lift that. It is refused before any LLM request.
+def test_internal_document_without_binding_is_refused_on_external_provider() -> None:
     llm = CountingLLM("openai")
     chunks = _chunks(_managed("INTERNAL"))
-    _document_summary(chunks, llm)
-    assert llm.calls == 1
-    assert chunks[0].doc_summary == "synthetic summary"
+    with pytest.raises(ProviderRoutingError):
+        _document_summary(chunks, llm)
+    assert llm.calls == 0
+    assert chunks[0].doc_summary is None
 
 
-# A provider the operator DECLARES private may receive RAW_SECRET.
-def test_raw_secret_is_processed_on_declared_private_provider(monkeypatch) -> None:
+# A label never lets RAW_SECRET reach a model. The refusal happens before the call.
+def test_raw_secret_label_refuses_before_any_llm_call(monkeypatch) -> None:
     monkeypatch.setenv("HNYDAQD_PRIVATE_LLM_PROVIDERS", "ollama")
     llm = CountingLLM("ollama")
     chunks = _chunks(_managed("RAW_SECRET"))
-    _document_summary(chunks, llm)
-    assert llm.calls == 1
-    assert chunks[0].doc_summary == "synthetic summary"
+    with pytest.raises(ProviderRoutingError):
+        _document_summary(chunks, llm)
+    assert llm.calls == 0

@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
+from _grants import DestinationGrants
 from mcp.shared.auth import OAuthClientInformationFull
 
 from onyx.db import mcp as mcp_db
@@ -357,3 +358,21 @@ def test_setup_mode_update_preserves_concurrently_refreshed_credentials(
     assert saved_data["tokens"] == {"access_token": "new-token"}
     assert saved_data["token_expires_at"] == 1234567890
     assert saved_data["client_info"] == initial_data["client_info"]
+
+
+@pytest.fixture(autouse=True)
+def destinations_granted(
+    destination_grants: DestinationGrants,
+) -> None:
+    """Admin grants for the destinations this module reaches.
+
+    Denied destinations are covered by the PostgreSQL suites, not here.
+    """
+    destination_grants.grant_oauth(
+        "https://accounts.example.com/consent",
+        "https://accounts.example.com/token",
+    )
+    destination_grants.grant_mcp(
+        "https://mcp.example.com/mcp",
+        "https://replacement.example.com/mcp",
+    )

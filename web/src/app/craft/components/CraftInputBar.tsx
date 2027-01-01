@@ -386,9 +386,12 @@ const CraftInputBar = memo(
               description={
                 entryInfo.entry.kind === "skill"
                   ? entryInfo.entry.description
-                  : entryInfo.entry.authenticated
-                    ? t("entryInfo.connected")
-                    : t("entryInfo.connectionRequired")
+                  : entryInfo.entry.kind === "mcp" &&
+                      entryInfo.entry.policyBlocked
+                    ? t("entryInfo.blockedByPolicy")
+                    : entryInfo.entry.authenticated
+                      ? t("entryInfo.connected")
+                      : t("entryInfo.connectionRequired")
               }
               tileElement={entryInfo.chipEl}
               onDismiss={dismissEntryInfo}

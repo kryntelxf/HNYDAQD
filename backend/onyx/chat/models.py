@@ -4,6 +4,7 @@ from enum import Enum
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
+from hnydaqd.policy.llm_scope import ChatEgressFacts
 from pydantic import (
     BaseModel,
     BeforeValidator,
@@ -897,6 +898,8 @@ class ChatTurnSetup(BaseModel):
     # The mentions recorded on the question, for its ID packet.
     mentions: list[RecordedMention]
     user_identity: LLMUserIdentity
+    # Verified facts for the egress context of each model in this turn (SD-024).
+    egress_facts: ChatEgressFacts | None = None
     responses: list[ReservedChatResponse]
     messages: list[Message]
     input_messages: list[Message]

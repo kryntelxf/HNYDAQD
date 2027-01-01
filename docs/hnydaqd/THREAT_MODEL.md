@@ -19,7 +19,7 @@ classification happen before content reaches a model, tool, or provider.
 | Chunk display API | WIRED | `/document/chunk-info` (role clearance only) | `document-size-info` returns token counts only, not gated |
 | Decision model / selection LLM accounted as providers | WIRED | `SearchTool._apply_hnydaqd_gate` | Decision endpoint treated as EXTERNAL unless operator declares otherwise |
 | User and project files | WIRED | `prepare_chat_turn()` guard, one decision per turn | One classification for all files; indexed user files have no HNYDAQD metadata |
-| Tool egress (MCP, custom OpenAPI, web search, image gen, URL fetch) | WIRED | `tool_constructor` removes tools on private models | Global switch, no per-tool allow-list. Sandbox tools (Python/Bash/coding agent) are kept by default because Onyx documents their sessions as network-restricted; that isolation lives in the separate code-interpreter service and is NOT verified here. `HNYDAQD_TREAT_SANDBOX_AS_EXTERNAL=true` removes them on private models |
+| Tool egress (MCP, custom OpenAPI, web search, image gen, URL fetch) | WIRED | `tool_constructor` keeps a tool only with an active `tool` grant per destination (`onyx/tools/hnydaqd_tool_gate.py`). Web fetch and the web crawler have no fixed destination and are refused | No admin route for grants. Grants have no expiry. A revoked grant applies from the next turn. Sandbox tools (Python/Bash/coding agent) are kept by default because Onyx documents their sessions as network-restricted; that isolation lives in the separate code-interpreter service and is NOT verified here. `HNYDAQD_TREAT_SANDBOX_AS_EXTERNAL=true` removes them on private models |
 | Index-time embedding and contextual-RAG provider check | WIRED | `embedder.py`, `policy/indexing.py` | Only on paths that call these hooks |
 | Connector metadata spoofing (`hnydaqd.*` keys) | WIRED | `ConnectorRunner` strips keys except trusted file connector | Indexing paths not using `ConnectorRunner` unaudited |
 | Output DLP: verbatim tripwire for RAW_SECRET content | WIRED | `MessageRenderer._append` + flush points; Python sandbox stdout/stderr and generated TEXT files (`python_tool.py`); coding-agent final answer (`coding_agent_tool.py`) | No paraphrase/translation/encoding detection; process-local; binary generated files (images, PDF, office), Slack, non-streaming APIs, and the code shown in tool calls are NOT scanned |
@@ -57,3 +57,28 @@ classification happen before content reaches a model, tool, or provider.
 - Compromise of the host, the process memory, or the master key.
 - Operator misconfiguration (for example listing an external provider as private).
 - Everything marked "not audited" above.
+
+## Slack outbound (SD-021)
+
+- Threat: protected or `RAW_SECRET` content leaves through Slack. Entry points: regular bot answer, the
+  SHOW_EVERYONE button. Mitigation: `slack_outbound_allowed` with no verified destination authorization,
+  so both paths deny. Residual: the gate depends on the destination decision staying `False` until approved.
+- Threat: a client sets provenance or classification. Mitigation: no request field exists. Residual: origin is not stored yet.
+
+## LLM provider egress (SD-022)
+
+- Threat: protected content reaches an LLM provider through chat, streaming, agent, tool, secondary, or fallback calls.
+  Mitigation: one gate at the start of `LitellmLLM._completion`, with a per-request scope. No scope denies.
+- Threat: a configured provider name is treated as approval. Mitigation: no verified store; environment is not authorization.
+- Residual: other transports (embedding, image, rerank, voice, tools, sandbox) are not gated yet.
+
+## Chat turn egress context (SD-024)
+
+- Threat: a stale or foreign context reaches a provider stream. Mitigation: facts come from the session
+  owner check and per-message history checks. Derivation requires identity, tenant, and owner match.
+- Threat: a context stays active between yields and leaks into consumer code. Mitigation: the scope wraps
+  only the factory and each `next()`. Lifecycle tests cover exceptions, early close, and cancellation.
+- Threat: provenance is assumed. Mitigation: `provenance_trusted` is always `False` until an origin store
+  is verified.
+- Residual: the new user message stamp is a constant, not a read-back value. Subagents, restoration, and
+  secondary flows deny. Database-backed loading is not yet executed.

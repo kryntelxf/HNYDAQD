@@ -2,6 +2,23 @@
 
 No calendar dates are promised. "Done" has three different meanings.
 
+## Track status
+
+Two tracks use different names. "Sprint 2P" is no longer used for both.
+
+- MCP execution gate (MIT). Implemented on `hnydaqd/sprint-2p-execution-gate` at
+  `e276391`. The CI evidence is in KNOWN_LIMITATIONS.md, section "MCP execution gate (MIT)".
+  Open: the revocation race (B6), EE verification, frontend checks, and locale review.
+- Provider trust and local model boundary (provider track). Documented in KNOWN_LIMITATIONS.md,
+  section "Provider trust and local model boundary (provider track)". This update did not
+  re-verify that track.
+- Eleven workflow runs on `e276391` are queued. They have not started. They are not test
+  failures. Their jobs request runner labels, and no runner has picked them up. The cause is not verified.
+- Frontend checks are not verified. `ods type-coverage typescript --check`, `bun run lint`,
+  and `bun run format:check` have no local path here: `web/node_modules` is absent, `ods` is
+  not installed, and network access is off. `Quality Checks PR` is disabled, so CI does not
+  run them on pull requests either.
+
 ## Tier A: demonstrable prototype (synthetic data only)
 
 Goal: a technical reviewer can see the security layer working.
@@ -33,10 +50,19 @@ Remaining, beyond Tier A:
   This needs an intellectual-property lawyer.
 - Decide on encryption: wire it to real storage with a KMS, or keep the claim
   "not implemented" and rely on host/volume encryption.
-- Review or replace the code-interpreter deployment mode (root + Docker socket).
+- Review the Docker socket mounts on `api_server`, `background`, and `sandbox-proxy` (craft
+  overlay), and on the base compose `code-interpreter` service. Decide on hardening, or on a
+  separate host for these services.
+- Add runtime tests for sandbox isolation. Existing tests check configuration only.
 - Cover remaining output surfaces (binary sandbox files, Slack, non-streaming).
 - Operational routine for audit anchors (create and store off-host).
 - Independent security review by people outside this project.
+- Revocation race: a revocation committed after the first access read does not stop a call
+  already past it (see KNOWN_LIMITATIONS.md). Not closed.
+- EE verification of the MCP execution gate and EE compatibility in general. No EE run exists.
+- Native-speaker review of the seven new locale keys in nine locale files.
+- Owner action: make the frontend checks runnable, either by enabling `Quality Checks PR`
+  with available runners or by approving a dependency install from the lockfile.
 
 ## Tier C: production-ready
 

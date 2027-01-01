@@ -210,8 +210,9 @@ def clean(monkeypatch):
     monkeypatch.delenv("HNYDAQD_PRIVATE_LLM_PROVIDERS", raising=False)
 
 
-def test_gate_refuses_malformed_chunks_even_for_owner(clean, monkeypatch) -> None:
-    monkeypatch.setenv("HNYDAQD_PRIVATE_LLM_PROVIDERS", "ollama")
+def test_gate_refuses_malformed_chunks_even_for_owner(
+    clean, monkeypatch, verified_local_llm
+) -> None:
     chunks = [
         Chunk("good", metadata={MANAGED: "true", CLS: "RAW_SECRET"}),
         Chunk("broken", metadata={MANAGED: "true", CLS: "NOT_A_LEVEL"}),
@@ -229,3 +230,19 @@ def test_gate_keeps_trusted_chunks_on_clearance(clean) -> None:
     ]
     decision = gate_retrieved_chunks(chunks, user_id="inv", user_role=UserRole.INVESTOR, llm_providers=[])
     assert [c.document_id for c in decision.allowed] == ["int"]
+
+
+@pytest.fixture
+def verified_local_llm(monkeypatch):
+    """Test stub only: treat the LLM as a verified local model (PRIVATE).
+
+    Production never returns PRIVATE for an LLM. See test_llm_label_never_private.
+    """
+    import hnydaqd.policy.retrieval as retrieval_module
+    from hnydaqd.providers.router import ProviderType
+
+    monkeypatch.setattr(
+        retrieval_module,
+        "classify_onyx_llm_provider",
+        lambda _provider: ProviderType.PRIVATE,
+    )

@@ -32,6 +32,7 @@ from onyx.db.enums import MCPTransport
 from onyx.error_handling.error_codes import OnyxErrorCode
 from onyx.error_handling.exceptions import OnyxError
 from onyx.llm.cancellation import AgentCancelled, CancellationSignal
+from onyx.server.features.mcp.hnydaqd_outbound import require_mcp_credentials
 from onyx.server.features.mcp.ssrf import mcp_ssrf_httpx_client_factory
 from onyx.utils.logger import setup_logger
 from onyx.utils.threadpool_concurrency import (
@@ -119,6 +120,10 @@ def _create_mcp_client_function_runner(
     )
 
     async def run_client_function() -> T:
+        # HNYDAQD: a header or an auth provider sends credentials. The CREDENTIAL
+        # grant is checked before the transport opens any connection.
+        if auth_headers or auth is not None:
+            require_mcp_credentials(server_url=server_url, tool_label="mcp_client")
         async with client_func(
             server_url,
             headers=auth_headers,

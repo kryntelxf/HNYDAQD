@@ -3,6 +3,7 @@
 from collections.abc import Callable, Collection
 from uuid import UUID
 
+from hnydaqd.policy.release_state import WITHHELD_AGENT_ANSWER, child_output_readable
 from pydantic import TypeAdapter
 from sqlalchemy import (
     Text,
@@ -240,6 +241,8 @@ def read_agent_completions(
                 ChatMessage.chat_session_id,
                 ChatMessage.response_status,
                 ChatMessage.response_failure,
+                ChatMessage.protection_class,
+                ChatMessage.release_status,
             ),
             load_only(ChatResponseItem.message, ChatResponseItem.rendering),
         )
@@ -247,13 +250,20 @@ def read_agent_completions(
     ancestors = session_ancestors(
         db_session, [response.chat_session_id for response, _ in rows]
     )
+    # Output that may not reach the parent is withheld before citations load.
+    readable = {
+        response.id: child_output_readable(
+            response.protection_class, response.release_status
+        )
+        for response, _ in rows
+    }
     responses = {response.id: response for response, _ in rows}
     sources = _cited_sources(
         db_session,
         [
             (response.id, MessageRendering.model_validate(item.rendering))
             for response, item in rows
-            if item is not None and item.rendering is not None
+            if item is not None and item.rendering is not None and readable[response.id]
         ],
         lambda response_id: root_response_id(db_session, responses[response_id]),
     )
@@ -261,9 +271,13 @@ def read_agent_completions(
     for response, item in rows:
         if response.response_status is None or not response.response_status.is_terminal:
             raise ValueError("Agent completion requires a terminal response")
-        output = item.message if item is not None else None
+        withheld = not readable[response.id]
+        output = None if withheld else (item.message if item is not None else None)
         if output is not None and response.id in sources:
             output.metadata = ChatMessageMetadata(sources=sources[response.id])
+        failure = response.response_failure
+        if withheld and failure is not None:
+            failure = RunFailure(kind=failure.kind, message=WITHHELD_AGENT_ANSWER)
         completions.append(
             AgentCompletion(
                 agent_id=str(response.chat_session_id),
@@ -273,7 +287,8 @@ def read_agent_completions(
                 run_id=str(response.id),
                 status=response.response_status,
                 output=output,
-                failure=response.response_failure,
+                failure=failure,
+                withheld=withheld,
             )
         )
     return completions

@@ -282,6 +282,43 @@ def test_download_artifact_hides_opencode_json(
     assert response.status_code == 404
 
 
+def test_download_artifact_serves_a_file_under_outputs(
+    admin_user: DATestUser,
+) -> None:
+    session_id, sandbox_id = _create_session_with_sandbox(admin_user)
+    get_sandbox_manager().write_sandbox_file(
+        sandbox_id,
+        f"sessions/{session_id}/outputs/report.txt",
+        "REPORT",
+    )
+
+    response = client.get(
+        _artifact_url(session_id, "outputs/report.txt"),
+        headers=admin_user.headers,
+        cookies=admin_user.cookies,
+    )
+    assert response.status_code == 200
+    assert response.text == "REPORT"
+
+
+def test_download_artifact_denies_the_user_library_root(
+    admin_user: DATestUser,
+) -> None:
+    session_id, sandbox_id = _create_session_with_sandbox(admin_user)
+    get_sandbox_manager().write_sandbox_file(
+        sandbox_id,
+        f"sessions/{session_id}/user_library/secret.txt",
+        "PRIVATE LIBRARY",
+    )
+
+    response = client.get(
+        _artifact_url(session_id, "user_library/secret.txt"),
+        headers=admin_user.headers,
+        cookies=admin_user.cookies,
+    )
+    assert response.status_code == 404
+
+
 def test_list_directory_filters_hidden_entries(
     admin_user: DATestUser,
 ) -> None:

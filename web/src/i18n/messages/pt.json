@@ -1262,7 +1262,8 @@
       "unavailable": "Este servidor pode ter sido excluído, ou você pode não ter acesso.",
       "retry": "Tentar novamente",
       "availabilitySaved": "Disponibilidade atualizada"
-    }
+    },
+    "mcpServerPolicyBlocked": "Bloqueado por política. Este servidor não pode ser executado para você. As credenciais salvas não foram alteradas."
   },
   "admin": {
     "decisionModels": {
@@ -12258,6 +12259,16 @@
       },
       "error": {
         "description": "Não foi possível conectar. Tente novamente."
+      },
+      "blocked": {
+        "trigger": {
+          "label": "Ferramentas bloqueadas por política ({count})",
+          "tooltip": "A política da sua organização bloqueia estas ferramentas. Entre em contato com um administrador."
+        },
+        "description": "Bloqueado por política. As credenciais salvas são mantidas, mas este servidor não pode ser executado para você."
+      },
+      "unavailable": {
+        "description": "Status indisponível. Tente novamente mais tarde."
       }
     },
     "app": {
@@ -14959,7 +14970,8 @@
         "label": "Gerenciar biblioteca…"
       },
       "mcpServer": {
-        "description": "Servidor MCP"
+        "description": "Servidor MCP",
+        "blockedByPolicy": "Bloqueado por política"
       },
       "skills": {
         "label": "Habilidades"
@@ -15065,7 +15077,8 @@
     "inputBar": {
       "entryInfo": {
         "connected": "Conectado",
-        "connectionRequired": "Conexão necessária"
+        "connectionRequired": "Conexão necessária",
+        "blockedByPolicy": "Bloqueado por política. Um administrador precisa alterar o acesso para usar este servidor."
       },
       "plusMenu": {
         "tooltip": "Adicionar arquivos ou habilidades"
@@ -15284,6 +15297,10 @@
       },
       "slide": {
         "counter": "Slide {current} de {total}"
+      },
+      "unavailable": {
+        "title": "Preview is temporarily unavailable",
+        "description": "Preview access controls are not implemented yet. Your file is not affected."
       }
     },
     "previewTab": {

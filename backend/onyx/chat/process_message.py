@@ -9,6 +9,8 @@ from concurrent.futures import Future
 from functools import partial
 from uuid import UUID
 
+from hnydaqd.policy.llm_scope import ChatEgressFacts
+from hnydaqd.policy.release_state import STAMP_PROTECTION, STAMP_STATUS
 from sqlalchemy.orm import Session
 
 from onyx.agents.compaction import is_input_context
@@ -810,7 +812,7 @@ def prepare_chat_turn(
                 if accepted_text is not None
                 else set()
             )
-        
+
         # HNYDAQD: user/project files bypass the document index, so enforce the
         # user-file classification once per turn, before any file is loaded.
         from hnydaqd.policy.onyx_gate import llm_provider_name
@@ -914,7 +916,21 @@ def prepare_chat_turn(
             )
         ]
         is_multi = bool(llm_overrides)
+        # Facts for the egress gate (SD-024). The session came from _load_session, which
+        # checks ownership. The history came from load_message_branch, which checks
+        # every message. The new user message is stamped RAW_SECRET/RELEASED.
+        egress_facts = ChatEgressFacts(
+            tenant_id=get_current_tenant_id(),
+            requesting_user_id=user.id,
+            session_owner_id=chat_session.user_id,
+            session_protected=chat_session.protected_context,
+            history_classes=tuple(m.protection_class for m in chat_history)
+            + (STAMP_PROTECTION.value,),
+            history_statuses=tuple(m.release_status for m in chat_history)
+            + (STAMP_STATUS.value,),
+        )
         return ChatTurnSetup(
+            egress_facts=egress_facts,
             new_msg_req=new_msg_req,
             chat_session_id=chat_session_id,
             chat_session_project_id=project_id,

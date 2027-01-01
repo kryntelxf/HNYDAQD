@@ -66,6 +66,7 @@ from starlette.routing import BaseRoute
 
 from onyx.auth.api_key import get_hashed_api_key_from_request
 from onyx.auth.disposable_email_validator import is_disposable_email
+from onyx.auth.email_tenant import resolve_email_tenant
 from onyx.auth.email_utils import (
     send_forgot_password_email,
     send_user_verification_email,
@@ -609,6 +610,24 @@ async def resolve_tenant_for_user(email: str, request: Request | None = None) ->
         "get_or_provision_tenant",
         async_return_default_schema,
     )(email=email, request=request)
+
+
+def _lookup_tenant_for_email(email: str) -> str | None:
+    lookup = fetch_ee_implementation_or_noop(
+        "onyx.db.user_tenant_mapping", "get_tenant_id_for_email", None
+    )
+    return lookup(email)
+
+
+def _resolve_tenant_for_email(email: str) -> str | None:
+    """Tenant for an email-only request. None means it cannot be resolved."""
+    return resolve_email_tenant(
+        email,
+        multi_tenant=MULTI_TENANT,
+        default_schema=POSTGRES_DEFAULT_SCHEMA,
+        lookup=_lookup_tenant_for_email,
+        is_valid_schema_name=is_valid_schema_name,
+    )
 
 
 class UserManager(UUIDIDMixin, BaseUserManager[User, uuid.UUID]):
@@ -1560,11 +1579,14 @@ class UserManager(UUIDIDMixin, BaseUserManager[User, uuid.UUID]):
         # default schema. On multi-tenant that schema owns neither the user rows
         # nor the branding the email is built from, and the audit event reads
         # the tenant off the contextvar, so bind the address's own workspace.
-        tenant_id: str = fetch_ee_implementation_or_noop(
-            "onyx.db.user_tenant_mapping",
-            "get_tenant_id_for_email",
-            POSTGRES_DEFAULT_SCHEMA,
-        )(user.email)
+        # An unresolved tenant sends nothing and reveals nothing to the caller.
+        tenant_id = _resolve_tenant_for_email(user.email)
+        if tenant_id is None:
+            logger.error(
+                "Verification request has no resolvable tenant in multi-tenant mode; "
+                "no email sent"
+            )
+            return
         contextvar_token: contextvars.Token[str | None] = (
             CURRENT_TENANT_ID_CONTEXTVAR.set(tenant_id)
         )
@@ -1610,13 +1632,7 @@ class UserManager(UUIDIDMixin, BaseUserManager[User, uuid.UUID]):
 
         tenant_id: str | None = None
         try:
-            tenant_id = fetch_ee_implementation_or_noop(
-                "onyx.db.user_tenant_mapping",
-                "get_tenant_id_for_email",
-                POSTGRES_DEFAULT_SCHEMA,
-            )(
-                email=email,
-            )
+            tenant_id = _resolve_tenant_for_email(email)
         except OnyxError:
             # Ambiguous membership is actionable, so it has to reach the caller
             # rather than be flattened into a generic credential failure.

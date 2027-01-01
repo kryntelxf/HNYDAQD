@@ -3,6 +3,7 @@ from typing import cast
 from uuid import UUID
 
 from hnydaqd.policy.onyx_gate import llm_provider_name
+from hnydaqd.policy.release_state import ALL_PROVIDERS_PROTECTED
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -21,7 +22,7 @@ from onyx.db.image_generation import get_default_image_generation_config
 from onyx.db.mcp import (
     get_mcp_server_by_id,
     get_mcp_server_user_preferences,
-    user_can_access_mcp_server,
+    user_can_execute_mcp_server,
 )
 from onyx.db.models import User
 from onyx.db.oauth_config import get_oauth_config
@@ -35,6 +36,7 @@ from onyx.server.features.mcp.credentials import (
     MCPCredentialsError,
     resolve_mcp_credentials,
 )
+from onyx.server.features.mcp.hnydaqd_outbound import carries_credentials
 from onyx.server.features.tool.tool_visibility import is_tool_available_for_persona
 from onyx.tools.built_in_tools import get_built_in_tool_by_id
 from onyx.tools.interface import Tool
@@ -284,22 +286,32 @@ def _construct_tools_impl(
             auto_detect_filters=config.auto_detect_filters,
         )
 
-    # HNYDAQD: remove third-party-facing tools when this turn's model may hold
-    # sensitive context (prevents exfiltration through tool arguments).
-    from hnydaqd.policy.egress import (
-        external_in_code_tool_names,
-        external_tools_blocked,
-        tool_removed_by_egress_guard,
+    # HNYDAQD: an external tool stays only with an active TOOL grant for each of
+    # its destinations. Each tool's branch below resolves its own destinations.
+    from hnydaqd.policy.egress import external_in_code_tool_names
+
+    from onyx.tools.hnydaqd_egress_guard import (
+        ToolEgressDenied,
+        build_tool_egress_guard,
+        hnydaqd_external_tool_blocked,
+        recheck_credential_egress,
+    )
+    from onyx.tools.hnydaqd_tool_gate import (
+        image_generation_destinations,
+        mcp_destinations,
+        openapi_destinations,
+        web_search_destinations,
     )
 
-    hny_block_external_tools = external_tools_blocked(
-        user_id=str(user.id) if getattr(user, "id", None) else "anonymous",
-        llm_provider=llm_provider_name(llm),
+    hny_user_id = "anonymous" if user.is_anonymous else str(user.id)
+    hny_llm_provider = llm_provider_name(llm)
+    # Built-in tools whose branch resolves destinations itself.
+    hny_branch_checked_tools = frozenset(
+        {ImageGenerationTool.__name__, WebSearchTool.__name__}
     )
 
-    open_url_web_fetch_disabled = (
-        should_disable_open_url_web_fetch(configuration.tools, allowed_tool_ids)
-        or tool_removed_by_egress_guard(hny_block_external_tools, "OpenURLTool")
+    open_url_web_fetch_disabled = should_disable_open_url_web_fetch(
+        configuration.tools, allowed_tool_ids
     )
 
     added_search_tool = False
@@ -312,13 +324,27 @@ def _construct_tools_impl(
         if allowed_tool_ids is not None and db_tool_model.id not in allowed_tool_ids:
             continue
 
-        # HNYDAQD: custom OpenAPI and MCP tools talk to third parties.
-        if (
-            db_tool_model.openapi_schema or db_tool_model.mcp_server_id
-        ) and tool_removed_by_egress_guard(
-            hny_block_external_tools, db_tool_model.name
-        ):
-            continue
+        # HNYDAQD: custom OpenAPI tools talk to third parties. MCP servers are checked
+        # after their server row loads.
+        hny_openapi_guard = None
+        if db_tool_model.openapi_schema:
+            hny_openapi_destinations = openapi_destinations(
+                db_tool_model.openapi_schema
+            )
+            if hnydaqd_external_tool_blocked(
+                db_session,
+                user_id=hny_user_id,
+                llm_provider=hny_llm_provider,
+                tool_label=db_tool_model.name,
+                destinations=hny_openapi_destinations,
+            ):
+                continue
+            hny_openapi_guard = build_tool_egress_guard(
+                user_id=hny_user_id,
+                llm_provider=hny_llm_provider,
+                tool_label=db_tool_model.name,
+                destinations=hny_openapi_destinations,
+            )
 
         if db_tool_model.in_code_tool_id:
             tool_cls = get_built_in_tool_by_id(db_tool_model.in_code_tool_id)
@@ -338,11 +364,17 @@ def _construct_tools_impl(
                 )
                 continue
 
-            # HNYDAQD: built-in tools that call third-party services.
+            # HNYDAQD: built-in tools that call third-party services. Image generation
+            # and web search are checked in their own branches.
             if (
                 tool_cls.__name__ in external_in_code_tool_names()
-                and tool_removed_by_egress_guard(
-                    hny_block_external_tools, tool_cls.__name__
+                and tool_cls.__name__ not in hny_branch_checked_tools
+                and hnydaqd_external_tool_blocked(
+                    db_session,
+                    user_id=hny_user_id,
+                    llm_provider=hny_llm_provider,
+                    tool_label=tool_cls.__name__,
+                    destinations=[None],
                 )
             ):
                 continue
@@ -365,6 +397,24 @@ def _construct_tools_impl(
                 img_generation_llm_config = _get_image_generation_config(
                     llm, db_session
                 )
+                hny_image_destinations = image_generation_destinations(
+                    img_generation_llm_config.model_provider,
+                    img_generation_llm_config.api_base,
+                )
+                if hnydaqd_external_tool_blocked(
+                    db_session,
+                    user_id=hny_user_id,
+                    llm_provider=hny_llm_provider,
+                    tool_label=tool_cls.__name__,
+                    destinations=hny_image_destinations,
+                ):
+                    continue
+                hny_image_guard = build_tool_egress_guard(
+                    user_id=hny_user_id,
+                    llm_provider=hny_llm_provider,
+                    tool_label=tool_cls.__name__,
+                    destinations=hny_image_destinations,
+                )
 
                 tool_dict[db_tool_model.id] = [
                     ImageGenerationTool(
@@ -384,14 +434,33 @@ def _construct_tools_impl(
                         chat_session_id=_require_chat_session_id(
                             custom_tool_config, ImageGenerationTool.__name__
                         ),
+                        egress_guard=hny_image_guard,
                     )
                 ]
 
             # Handle Web Search Tool
             elif tool_cls.__name__ == WebSearchTool.__name__:
+                hny_web_search_destinations = web_search_destinations(db_session)
+                if hnydaqd_external_tool_blocked(
+                    db_session,
+                    user_id=hny_user_id,
+                    llm_provider=hny_llm_provider,
+                    tool_label=tool_cls.__name__,
+                    destinations=hny_web_search_destinations,
+                ):
+                    continue
+                hny_web_search_guard = build_tool_egress_guard(
+                    user_id=hny_user_id,
+                    llm_provider=hny_llm_provider,
+                    tool_label=tool_cls.__name__,
+                    destinations=hny_web_search_destinations,
+                )
                 try:
                     tool_dict[db_tool_model.id] = [
-                        WebSearchTool(tool_id=db_tool_model.id)
+                        WebSearchTool(
+                            tool_id=db_tool_model.id,
+                            egress_guard=hny_web_search_guard,
+                        )
                     ]
                 except ValueError as e:
                     logger.error("Failed to initialize Internet Search Tool: %s", e)
@@ -401,7 +470,19 @@ def _construct_tools_impl(
 
             # Handle Open URL Tool
             elif tool_cls.__name__ == OpenURLTool.__name__:
-                if open_url_web_fetch_disabled and DISABLE_VECTOR_DB:
+                # HNYDAQD: web fetch sends model-chosen URLs to third parties and has no
+                # fixed destination, so it stays off. Indexed documents still work.
+                web_fetch_disabled = (
+                    open_url_web_fetch_disabled
+                    or hnydaqd_external_tool_blocked(
+                        db_session,
+                        user_id=hny_user_id,
+                        llm_provider=hny_llm_provider,
+                        tool_label=tool_cls.__name__,
+                        destinations=[None],
+                    )
+                )
+                if web_fetch_disabled and DISABLE_VECTOR_DB:
                     # Without an index, open_url can serve nothing once web
                     # fetching is off (crawl-only deployments).
                     logger.debug(
@@ -413,9 +494,15 @@ def _construct_tools_impl(
                     tool_dict[db_tool_model.id] = [
                         OpenURLTool(
                             tool_id=db_tool_model.id,
+                            egress_guard=build_tool_egress_guard(
+                                user_id=hny_user_id,
+                                llm_provider=hny_llm_provider,
+                                tool_label=tool_cls.__name__,
+                                destinations=[None],
+                            ),
                             document_index=document_index,
                             user=user,
-                            web_fetch_disabled=open_url_web_fetch_disabled,
+                            web_fetch_disabled=web_fetch_disabled,
                             llm_provider=llm_provider_name(llm),
                         )
                     ]
@@ -426,7 +513,10 @@ def _construct_tools_impl(
                     ) from e
 
             # Handle Python/Code Interpreter Tool
-            elif tool_cls.__name__ == PythonTool.__name__:
+            # B5: no code execution for protected providers in the MVP.
+            elif (
+                tool_cls.__name__ == PythonTool.__name__ and not ALL_PROVIDERS_PROTECTED
+            ):
                 tool_dict[db_tool_model.id] = [
                     PythonTool(
                         tool_id=db_tool_model.id,
@@ -457,7 +547,8 @@ def _construct_tools_impl(
                 ]
 
         # Handle custom tools
-        elif db_tool_model.openapi_schema:
+        # B5: custom OpenAPI tools are off for protected providers in the MVP.
+        elif db_tool_model.openapi_schema and not ALL_PROVIDERS_PROTECTED:
             preference = openapi_preferences.get(db_tool_model.id)
             if preference is not None and not preference.enabled_in_chat:
                 continue
@@ -500,6 +591,7 @@ def _construct_tools_impl(
             tool_dict[db_tool_model.id] = cast(
                 list[Tool],
                 build_custom_tools_from_openapi_schema_and_headers(
+                    egress_guard=hny_openapi_guard,
                     tool_id=db_tool_model.id,
                     openapi_schema=db_tool_model.openapi_schema,
                     dynamic_schema_info=DynamicSchemaInfo(
@@ -534,11 +626,38 @@ def _construct_tools_impl(
             mcp_tool_cache[db_tool_model.mcp_server_id] = None
             mcp_server = get_mcp_server_by_id(db_tool_model.mcp_server_id, db_session)
 
-            if (
-                configuration.persona_id == DEFAULT_PERSONA_ID
-                and not user_can_access_mcp_server(user, mcp_server.id, db_session)
+            # Every persona, custom agents included, needs access to the server.
+            # Execution rechecks it again before credentials are used.
+            if not user_can_execute_mcp_server(user, mcp_server.id, db_session):
+                continue
+
+            # HNYDAQD: MCP servers talk to third parties. Check the granted destination.
+            hny_mcp_destinations = mcp_destinations(mcp_server.server_url)
+            if hnydaqd_external_tool_blocked(
+                db_session,
+                user_id=hny_user_id,
+                llm_provider=hny_llm_provider,
+                tool_label=db_tool_model.name,
+                destinations=hny_mcp_destinations,
             ):
                 continue
+            hny_mcp_guard = build_tool_egress_guard(
+                user_id=hny_user_id,
+                llm_provider=hny_llm_provider,
+                tool_label=db_tool_model.name,
+                destinations=hny_mcp_destinations,
+            )
+
+            # HNYDAQD: credentials are resolved only with a CREDENTIAL grant. Denial
+            # skips the tool. It does not stop the turn.
+            if carries_credentials(mcp_server.auth_type):
+                try:
+                    recheck_credential_egress(
+                        server_url=mcp_server.server_url,
+                        tool_label=db_tool_model.name,
+                    )
+                except ToolEgressDenied:
+                    continue
 
             try:
                 mcp_credentials = resolve_mcp_credentials(mcp_server, user, db_session)
@@ -597,6 +716,7 @@ def _construct_tools_impl(
                     )
                     if policy == ActionPolicy.ASK and ask_for_approval
                     else None,
+                    egress_guard=hny_mcp_guard,
                 )
                 server_tools[saved_tool.id] = mcp_tool
 

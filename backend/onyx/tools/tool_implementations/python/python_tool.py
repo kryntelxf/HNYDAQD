@@ -4,12 +4,12 @@ import re
 from io import BytesIO
 from uuid import UUID
 
+from hnydaqd.dlp.artifacts import redact_generated_file
+from hnydaqd.dlp.fingerprint import StreamingLeakScanner
 from pydantic import BaseModel, TypeAdapter
 from sqlalchemy.orm import Session
 from typing_extensions import override
 
-from hnydaqd.dlp.artifacts import redact_generated_file
-from hnydaqd.dlp.fingerprint import StreamingLeakScanner
 from onyx.agents.tools import ToolInvocation, ToolProgress
 from onyx.configs.app_configs import (
     CODE_INTERPRETER_BASE_URL,
@@ -487,7 +487,8 @@ class PythonTool(Tool):
                             file_origin=FileOrigin.CHAT_IMAGE_GEN,
                             file_type=mime_type,
                             file_metadata=chat_image_gen_metadata(
-                                self._chat_session_id
+                                self._chat_session_id,
+                                context.response_message_id,
                             ),
                         )
 

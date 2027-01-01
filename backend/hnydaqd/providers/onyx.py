@@ -13,18 +13,10 @@ from __future__ import annotations
 import os
 
 from hnydaqd.config import ClassificationLevel
+from hnydaqd.policy.local_embedding import local_model_is_private
 from hnydaqd.providers.router import (
     ProviderType,
     assert_provider_allowed,
-)
-
-
-_LOCAL_LLM_PROVIDERS = frozenset(
-    {
-        "ollama",
-        "ollama_chat",
-        "lm_studio",
-    }
 )
 
 
@@ -38,32 +30,14 @@ def _configured_csv(name: str) -> frozenset[str]:
     )
 
 
-def _enterprise_safe_llm_providers() -> frozenset[str]:
-    return _configured_csv(
-        "HNYDAQD_ENTERPRISE_SAFE_LLM_PROVIDERS"
-    )
-
-
-def _private_llm_providers() -> frozenset[str]:
-    return _configured_csv(
-        "HNYDAQD_PRIVATE_LLM_PROVIDERS"
-    )
-
-
 def classify_onyx_llm_provider(provider: str) -> ProviderType:
-    """Map an Onyx LLM provider to an HNYDAQD trust class."""
+    """Map an Onyx LLM provider to an HNYDAQD trust class.
 
-    normalized = provider.strip().lower()
-
-    if normalized in _private_llm_providers():
-        return ProviderType.PRIVATE
-
-    if normalized in _LOCAL_LLM_PROVIDERS:
-        return ProviderType.PRIVATE
-
-    if normalized in _enterprise_safe_llm_providers():
-        return ProviderType.ENTERPRISE_SAFE
-
+    Every named LLM provider is EXTERNAL. A name, a built-in local name, or an
+    operator label never grants a higher class. No LLM endpoint is verified
+    as local yet, so none can be PRIVATE. Destination grants still apply to
+    indexing calls. Retrieval context stays at the EXTERNAL ceiling.
+    """
     return ProviderType.EXTERNAL
 
 
@@ -85,6 +59,8 @@ def assert_onyx_llm_provider_allowed(
 
 def classify_onyx_embedding_provider(
     provider: str | None,
+    *,
+    local_endpoint: str | None = None,
 ) -> ProviderType:
     """Map an Onyx embedding provider to an HNYDAQD trust class.
 
@@ -94,31 +70,17 @@ def classify_onyx_embedding_provider(
     """
 
     if provider is None:
-        is_private = (
-            os.environ.get(
-                "HNYDAQD_EMBEDDING_MODEL_SERVER_PRIVATE",
-                "",
-            ).strip().lower()
-            == "true"
-        )
-
-        if is_private:
+        # Undeclared local model: fail closed to EXTERNAL.
+        if local_model_is_private(os.environ, local_endpoint or ""):
             return ProviderType.PRIVATE
-
         return ProviderType.EXTERNAL
 
     normalized = provider.strip().lower()
 
-    private_providers = _configured_csv(
-        "HNYDAQD_PRIVATE_EMBEDDING_PROVIDERS"
-    )
-
+    # A named provider never becomes PRIVATE. Only a verified local endpoint can.
     enterprise_safe_providers = _configured_csv(
         "HNYDAQD_ENTERPRISE_SAFE_EMBEDDING_PROVIDERS"
     )
-
-    if normalized in private_providers:
-        return ProviderType.PRIVATE
 
     if normalized in enterprise_safe_providers:
         return ProviderType.ENTERPRISE_SAFE
@@ -129,10 +91,14 @@ def classify_onyx_embedding_provider(
 def assert_onyx_embedding_provider_allowed(
     provider: str | None,
     data_level: ClassificationLevel,
+    *,
+    local_endpoint: str | None = None,
 ) -> ProviderType:
     """Enforce classification policy before embedding document content."""
 
-    provider_type = classify_onyx_embedding_provider(provider)
+    provider_type = classify_onyx_embedding_provider(
+        provider, local_endpoint=local_endpoint
+    )
 
     assert_provider_allowed(
         provider_type,

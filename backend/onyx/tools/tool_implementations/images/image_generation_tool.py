@@ -29,6 +29,11 @@ from onyx.image_gen.interfaces import (
 )
 from onyx.llm.cancellation import AgentCancelled
 from onyx.llm.models import ToolDefinition, ToolResult
+from onyx.tools.hnydaqd_egress_guard import (
+    ToolEgressDenied,
+    ToolEgressGuard,
+    recheck_tool_egress,
+)
 from onyx.tools.interface import (
     Tool,
     parse_tool_arguments,
@@ -71,11 +76,13 @@ class ImageGenerationTool(Tool):
         model: str = IMAGE_MODEL_NAME,
         provider: str = IMAGE_MODEL_PROVIDER,
         num_imgs: int = 1,
+        egress_guard: ToolEgressGuard | None = None,
     ) -> None:
         self.model = model
         self._chat_session_id = chat_session_id
         self.provider = provider
         self.num_imgs = num_imgs
+        self._egress_guard = egress_guard
 
         self.img_provider = get_image_generation_provider(
             provider, image_generation_credentials
@@ -249,7 +256,15 @@ class ImageGenerationTool(Tool):
 
         return reference_images
 
-    def _run(self, invocation: ToolInvocation, context: ToolContext) -> ToolResult:  # noqa: ARG002
+    def _run(self, invocation: ToolInvocation, context: ToolContext) -> ToolResult:
+        # HNYDAQD: recheck the grant before credentials or payload leave.
+        try:
+            recheck_tool_egress(self._egress_guard)
+        except ToolEgressDenied:
+            raise ToolCallException(
+                message="This image tool is not authorized to send data to its provider.",
+                llm_facing_message="This image tool is not authorized to send data to its provider.",
+            )
         arguments = parse_tool_arguments(ImageGenerationArguments, invocation.arguments)
         prompt = arguments.prompt
         shape = arguments.shape
@@ -299,6 +314,7 @@ class ImageGenerationTool(Tool):
             urls=[],
             base64_files=[img.image_data for img in image_generation_responses],
             chat_session_id=self._chat_session_id,
+            response_message_id=context.response_message_id,
         )
         generated_images_metadata = [
             GeneratedImage(

@@ -21,6 +21,7 @@ from onyx.server.features.mcp.client_metadata import (
     mcp_oauth_redirect_uri,
     validated_mcp_oauth_client_metadata_url,
 )
+from onyx.server.features.mcp.hnydaqd_outbound import require_oauth_destination
 from onyx.server.features.mcp.models import MCPOAuthDiscoveryResponse
 from onyx.server.features.mcp.ssrf import mcp_ssrf_httpx_client_factory
 from onyx.utils.logger import setup_logger
@@ -43,7 +44,11 @@ async def discover_oauth_capabilities(
 
 async def authorization_request_accepted(authorization_url: str) -> bool | None:
     """Whether the provider answers an authorization request without an error.
-    None when this server cannot reach the provider or is rate limited."""
+    None when this server cannot reach the provider or is rate limited.
+
+    A destination denial raises. It is never reported as an unreachable provider.
+    """
+    require_oauth_destination(authorization_url)
     try:
         async with (
             asyncio.timeout(AUTHORIZATION_CHECK_TIMEOUT_SECONDS),
@@ -81,6 +86,18 @@ async def _client_metadata_accepted(
     return await authorization_request_accepted(str(authorization_url))
 
 
+def _redirect_refused(response: httpx.Response) -> bool:
+    """Redirects are not followed, so a 3xx answer is never discovery success.
+
+    The target would skip the destination check. Discovery reports the server as
+    unreachable and stops. The redirect target is never requested.
+    """
+    if 300 <= response.status_code < 400:
+        logger.warning("MCP OAuth discovery refused to follow a redirect")
+        return True
+    return False
+
+
 async def _discover_oauth_capabilities(
     server_url: str, challenge_url: str | None
 ) -> MCPOAuthDiscoveryResponse:
@@ -89,12 +106,18 @@ async def _discover_oauth_capabilities(
         if challenge_url is None:
             # An SSE endpoint can keep a GET body open forever.
             async with client.stream("GET", server_url) as response:
+                if _redirect_refused(response):
+                    return MCPOAuthDiscoveryResponse(status="unreachable")
                 challenge_url = extract_resource_metadata_from_www_auth(response)
         auth_server_url: str | None = None
         for url in build_protected_resource_metadata_discovery_urls(
             challenge_url, server_url
         ):
+            # Each metadata URL may name another host. It needs its own OAUTH grant.
+            require_oauth_destination(url)
             response = await client.send(create_oauth_metadata_request(url))
+            if _redirect_refused(response):
+                return MCPOAuthDiscoveryResponse(status="unreachable")
             saw_server_error |= response.status_code >= 500
             resource_metadata = await handle_protected_resource_response(response)
             if resource_metadata and check_resource_allowed(
@@ -106,7 +129,11 @@ async def _discover_oauth_capabilities(
         for url in build_oauth_authorization_server_metadata_discovery_urls(
             auth_server_url, server_url
         ):
+            # Each metadata URL may name another host. It needs its own OAUTH grant.
+            require_oauth_destination(url)
             response = await client.send(create_oauth_metadata_request(url))
+            if _redirect_refused(response):
+                return MCPOAuthDiscoveryResponse(status="unreachable")
             saw_server_error |= response.status_code >= 500
             _, metadata = await handle_auth_metadata_response(response)
             if metadata:

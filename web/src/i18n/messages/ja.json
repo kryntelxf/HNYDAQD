@@ -1262,7 +1262,8 @@
       "unavailable": "このサーバーは削除されたか、アクセス権がない可能性があります。",
       "retry": "再試行",
       "availabilitySaved": "利用設定を更新しました"
-    }
+    },
+    "mcpServerPolicyBlocked": "ポリシーによりブロックされています。このサーバーは実行できません。保存済みの認証情報は変更されません。"
   },
   "admin": {
     "decisionModels": {
@@ -12258,6 +12259,16 @@
       },
       "error": {
         "description": "接続できませんでした。もう一度お試しください。"
+      },
+      "blocked": {
+        "trigger": {
+          "label": "ポリシーによりブロックされたツール ({count})",
+          "tooltip": "組織のポリシーにより、これらのツールはブロックされています。管理者に問い合わせてください。"
+        },
+        "description": "ポリシーによりブロックされています。保存済みの認証情報は保持されますが、このサーバーは実行できません。"
+      },
+      "unavailable": {
+        "description": "ステータスを取得できません。しばらくしてから再試行してください。"
       }
     },
     "app": {
@@ -14959,7 +14970,8 @@
         "label": "ライブラリを管理…"
       },
       "mcpServer": {
-        "description": "MCP サーバー"
+        "description": "MCP サーバー",
+        "blockedByPolicy": "ポリシーによりブロック"
       },
       "skills": {
         "label": "スキル"
@@ -15065,7 +15077,8 @@
     "inputBar": {
       "entryInfo": {
         "connected": "接続済み",
-        "connectionRequired": "接続が必要です"
+        "connectionRequired": "接続が必要です",
+        "blockedByPolicy": "ポリシーによりブロックされています。このサーバーを使用するには管理者がアクセスを変更する必要があります。"
       },
       "plusMenu": {
         "tooltip": "ファイルやスキルを追加"
@@ -15284,6 +15297,10 @@
       },
       "slide": {
         "counter": "スライド {current} / {total}"
+      },
+      "unavailable": {
+        "title": "Preview is temporarily unavailable",
+        "description": "Preview access controls are not implemented yet. Your file is not affected."
       }
     },
     "previewTab": {

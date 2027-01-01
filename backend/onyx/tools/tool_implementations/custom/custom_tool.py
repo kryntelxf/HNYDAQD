@@ -14,6 +14,11 @@ from onyx.file_store.file_store import get_default_file_store
 from onyx.llm.models import ToolDefinition, ToolResult
 from onyx.server.security.models import OutboundSSRFParams, SSRFProtectionLevel
 from onyx.server.security.store import get_security_settings
+from onyx.tools.hnydaqd_egress_guard import (
+    ToolEgressDenied,
+    ToolEgressGuard,
+    recheck_tool_egress,
+)
 from onyx.tools.interface import Tool
 from onyx.tools.models import (
     CHAT_SESSION_ID_PLACEHOLDER,
@@ -81,6 +86,8 @@ def validate_custom_tool_url(url: str, *, resolve_dns: bool = True) -> None:
     )
 
 
+
+
 class CustomTool(Tool):
     def __init__(
         self,
@@ -89,12 +96,14 @@ class CustomTool(Tool):
         base_url: str,
         custom_headers: list[HeaderItemDict] | None = None,
         user_oauth_token: str | None = None,
+        egress_guard: ToolEgressGuard | None = None,
     ) -> None:
 
         self._base_url = base_url
         self._method_spec = method_spec
         self._user_oauth_token = user_oauth_token
         self._id = id
+        self._egress_guard = egress_guard
 
         self._name = normalize_external_tool_name(
             f"custom__{id}__{method_spec.raw_name}"
@@ -195,6 +204,14 @@ class CustomTool(Tool):
         )
 
     def _run(self, invocation: ToolInvocation, context: ToolContext) -> ToolResult:  # noqa: ARG002
+        # HNYDAQD: recheck the grant before credentials or payload leave.
+        try:
+            recheck_tool_egress(self._egress_guard)
+        except ToolEgressDenied:
+            raise ToolCallException(
+                message="This OpenAPI tool is not authorized to send data to its server.",
+                llm_facing_message="This OpenAPI tool is not authorized to send data to its server.",
+            )
         path_params = {}
         for path_param_schema in self._method_spec.get_path_param_schemas():
             param_name = path_param_schema["name"]
@@ -345,6 +362,7 @@ def build_custom_tools_from_openapi_schema_and_headers(
     custom_headers: list[HeaderItemDict] | None = None,
     dynamic_schema_info: DynamicSchemaInfo | None = None,
     user_oauth_token: str | None = None,
+    egress_guard: ToolEgressGuard | None = None,
 ) -> list[CustomTool]:
     """Build CustomTool instances from an OpenAPI schema.
 
@@ -386,6 +404,7 @@ def build_custom_tools_from_openapi_schema_and_headers(
             id=tool_id,
             method_spec=method_spec,
             base_url=url,
+            egress_guard=egress_guard,
             custom_headers=custom_headers,
             user_oauth_token=user_oauth_token,
         )

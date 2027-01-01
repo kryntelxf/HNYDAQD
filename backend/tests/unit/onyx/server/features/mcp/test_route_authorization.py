@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 import pytest
+from _grants import DestinationGrants
 from sqlalchemy.orm import Session
 
 from onyx.db import mcp as mcp_db
@@ -44,6 +45,7 @@ def server() -> Generator[MCPServer, None, None]:
     with (
         patch.object(api, "get_mcp_server_by_id", return_value=server),
         patch.object(mcp_db, "user_can_access_mcp_server", return_value=True),
+        patch.object(api, "user_can_execute_mcp_server", return_value=True),
         patch.object(mcp_db, "can_manage_mcp_server", return_value=False),
         patch.object(api, "_hot_reload_craft_sessions"),
         patch.object(api, "resolve_mcp_credentials") as resolve,
@@ -182,6 +184,7 @@ def test_hidden_server_cannot_change_credentials(
 ) -> None:
     with (
         patch.object(mcp_db, "user_can_access_mcp_server", return_value=False),
+        patch.object(api, "user_can_execute_mcp_server", return_value=True),
         patch.object(api, "get_mcp_auth_template", return_value=None),
         patch.object(
             api, "test_mcp_server_credentials", return_value=(True, "OK")
@@ -413,3 +416,16 @@ def test_unexpected_validator_failure_propagates(user: User, db: MagicMock) -> N
         tool_api.update_custom_tool(
             1, CustomToolUpdate(definition=_tool_definition()), db, user
         )
+
+
+@pytest.fixture(autouse=True)
+def destinations_granted(
+    destination_grants: DestinationGrants,
+) -> None:
+    """Admin grants for the destinations this module reaches.
+
+    Denied destinations are covered by the PostgreSQL suites, not here.
+    """
+    destination_grants.grant_mcp(
+        "https://example.com/mcp",
+    )

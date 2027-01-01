@@ -25,6 +25,7 @@ from typing import Final
 from uuid import UUID
 
 from onyx.server.features.build.configs import TURN_BUDGET_FILE_NAME
+from onyx.server.features.build.sandbox.artifact_paths import normalize_servable_path
 from onyx.server.features.build.sandbox.event_schema import (
     AgentMessageChunk,
     AgentPlanUpdate,
@@ -651,6 +652,23 @@ class SandboxManager(_ServeMixin, ABC):
             ValueError: If path traversal attempted or path is not a file
         """
         ...
+
+    def read_artifact_file(
+        self, sandbox_id: UUID, session_id: UUID, path: str
+    ) -> bytes:
+        """Read a servable artifact (outputs/ or attachments/) as bytes.
+
+        This default checks the path only. Backends override it to resolve
+        symlinks inside the sandbox before reading (G4).
+
+        Raises:
+            ValueError: If the path is not servable or the file is not found
+        """
+        return self.read_file(
+            sandbox_id=sandbox_id,
+            session_id=session_id,
+            path=normalize_servable_path(path),
+        )
 
     @abstractmethod
     def upload_file(

@@ -22,11 +22,11 @@ from onyx.agents.models import (
     AgentInfo,
     ExecutionStatus,
     InputMessageMetadata,
-    InputSource,
     RunFailure,
     RunFailureKind,
     RunState,
     RunStatus,
+    shows_as_user_message,
 )
 from onyx.chat.citation_processor import CitationMapping, DynamicCitationProcessor
 from onyx.chat.emitter import Emitter
@@ -400,10 +400,9 @@ def user_message_packets(
 ) -> list[Packet]:
     packets: list[Packet] = []
     for message in messages:
-        if (
-            not isinstance(message.metadata, InputMessageMetadata)
-            or message.metadata.source != InputSource.HUMAN
-        ):
+        if not isinstance(
+            message.metadata, InputMessageMetadata
+        ) or not shows_as_user_message(message.metadata.source):
             continue
         if message.id is None:
             raise ValueError("Accepted user message has no identity")

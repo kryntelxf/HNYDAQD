@@ -2,6 +2,7 @@ import json
 from collections.abc import Collection
 from uuid import UUID
 
+from hnydaqd.policy.release_state import STAMP_PROTECTION, STAMP_STATUS
 from sqlalchemy import delete, exists, inspect, select
 from sqlalchemy.orm import Session, aliased, joinedload, object_session, selectinload
 
@@ -16,6 +17,8 @@ from onyx.agents.models import (
     StepRecord,
     ToolExecutionRecord,
     agent_result_message_id,
+    input_source_of,
+    source_may_change,
 )
 from onyx.chat.mention_models import PickedSkillMessage
 from onyx.chat.models import (
@@ -628,6 +631,8 @@ class _ResponseWriter:
                     message=checkpoint.summary,
                     token_count=count_tokens(checkpoint.summary),
                     last_summarized_message_id=checkpoint.covered_through_message_id,
+                    protection_class=STAMP_PROTECTION.value,
+                    release_status=STAMP_STATUS.value,
                 )
                 self.db_session.add(summary)
                 self.db_session.flush()
@@ -732,6 +737,8 @@ def reserve_child_response__no_commit(
         if agent.parent_id != str(parent.chat_session_id):
             raise ValueError("Child agent belongs to another parent")
         child_session = ChatSession(
+            # Sessions created by this code are protected (B3).
+            protected_context=True,
             id=UUID(agent.id),
             spawned_by_message_id=parent.id,
             user_id=root.chat_session.user_id,
@@ -776,6 +783,8 @@ def reserve_child_response__no_commit(
         message=instruction_text,
         token_count=count_tokens(instruction_text),
         message_type=MessageType.USER if instruction else MessageType.AGENT_RESULTS,
+        protection_class=STAMP_PROTECTION.value,
+        release_status=STAMP_STATUS.value,
     )
     session.add(question)
     session.flush()
@@ -787,6 +796,8 @@ def reserve_child_response__no_commit(
         token_count=0,
         message_type=MessageType.ASSISTANT,
         response_status=RunStatus.RUNNING,
+        protection_class=STAMP_PROTECTION.value,
+        release_status=STAMP_STATUS.value,
     )
     session.add(response)
     session.flush()
@@ -920,6 +931,20 @@ def _invoking_message_id(invocation: ToolCall) -> str:
     return row.id
 
 
+def _same_accepted_inputs(
+    stored: list[AcceptedChatInput], incoming: list[AcceptedChatInput]
+) -> bool:
+    """Equal content; a legacy HUMAN source may become UNKNOWN (SD-026)."""
+    if len(stored) != len(incoming):
+        return False
+    for old, new in zip(stored, incoming, strict=True):
+        if not source_may_change(old.source, new.source):
+            return False
+        if old.model_dump(exclude={"source"}) != new.model_dump(exclude={"source"}):
+            return False
+    return True
+
+
 def _accepted_inputs(messages: list[UserMessage]) -> list[AcceptedChatInput]:
     # A picked skill's message is saved with the input that picked it.
     skills = {message.id: message for message in messages if is_input_context(message)}
@@ -950,9 +975,7 @@ def _accepted_inputs(messages: list[UserMessage]) -> list[AcceptedChatInput]:
         inputs.append(
             AcceptedChatInput(
                 id=sanitize_string(message.id),
-                source=origin.source
-                if isinstance(origin, InputMessageMetadata)
-                else InputSource.HUMAN,
+                source=input_source_of(origin),
                 source_run_id=origin.source_run_id
                 if isinstance(origin, InputMessageMetadata)
                 else None,
@@ -1065,7 +1088,7 @@ def write_response_items(
             response.response_items.append(row)
         row.message = message
         inputs = _accepted_inputs(step.input_messages)
-        if row.inputs and row.inputs != inputs:
+        if row.inputs and not _same_accepted_inputs(row.inputs, inputs):
             raise ValueError("Accepted inputs cannot change")
         row.inputs = inputs
         row.generation_status = step.generation_status

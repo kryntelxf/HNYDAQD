@@ -63,26 +63,25 @@ def test_unknown_embedding_model_server_is_not_private(
 def test_declared_private_embedding_model_server_allows_raw_secret(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv(
-        "HNYDAQD_EMBEDDING_MODEL_SERVER_PRIVATE",
-        "true",
-    )
+    monkeypatch.setenv("HNYDAQD_EMBEDDING_MODEL_SERVER_PRIVATE", "true")
+    monkeypatch.setenv("HNYDAQD_EMBEDDING_MODEL_SERVER_ENDPOINT", "10.0.0.5:9000")
 
     provider = assert_onyx_embedding_provider_allowed(
         None,
         ClassificationLevel.RAW_SECRET,
+        local_endpoint="10.0.0.5:9000",
     )
 
     assert provider.value == "PRIVATE"
 
 
-def test_ollama_is_private() -> None:
-    provider = assert_onyx_llm_provider_allowed(
-        "ollama_chat",
-        ClassificationLevel.RAW_SECRET,
-    )
-
-    assert provider.value == "PRIVATE"
+def test_ollama_is_refused_for_raw_secret_without_verification() -> None:
+    # Built-in local names no longer grant PRIVATE. No LLM path is verified yet.
+    with pytest.raises(ProviderRoutingError):
+        assert_onyx_llm_provider_allowed(
+            "ollama_chat",
+            ClassificationLevel.RAW_SECRET,
+        )
 
 
 def test_missing_document_classification_fails_closed() -> None:

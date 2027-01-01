@@ -2,6 +2,8 @@ import time
 from collections.abc import Callable, Mapping
 from functools import partial
 
+from hnydaqd.policy.llm_egress import EgressContext, LlmDestination
+from hnydaqd.policy.llm_scope import derive_chat_egress_context
 from pydantic import JsonValue
 
 from onyx.agents.agent_coordination import MAX_CHILD_DEPTH
@@ -122,9 +124,13 @@ class ChatAgent(Agent, RestorableFeature):
         create_subagent: Callable[[], Agent] | None = None,
         can_spawn: bool = True,
         on_drained: Callable[[], None] | None = None,
+        egress_context: EgressContext | None = None,
+        response_message_id: int | None = None,
     ) -> None:
         """`on_drained`: see Agent; a root agent's runs end per-run tool state
-        there (subagents share the root's tools and pass none)."""
+        there (subagents share the root's tools and pass none).
+        `response_message_id`: the assistant message this agent answers (G1)."""
+        self.response_message_id = response_message_id
         # The fixed system block for the agent's role: a subagent, or a root
         # that can start agents.
         self.agent_instructions = (
@@ -234,7 +240,9 @@ class ChatAgent(Agent, RestorableFeature):
             prepare_step=self._prepare_step,
             after_step=self._after_step,
             generation_context=GenerationContext(
-                flow=LLMFlow.CHAT_RESPONSE, user_identity=user_identity
+                flow=LLMFlow.CHAT_RESPONSE,
+                user_identity=user_identity,
+                egress=egress_context,
             ),
             after_tool_call=self._finalize_tool,
             on_finish=None if self.code_cells is None else self._finished_cells,
@@ -327,6 +335,7 @@ class ChatAgent(Agent, RestorableFeature):
             chat_files=list(self.chat_files),
             url_snippet_map=extract_url_snippet_map(self.gathered_documents),
             inject_memories_in_prompt=self.inject_memories,
+            response_message_id=self.response_message_id,
         )
 
     def _prepare_step(self, state: StepInput) -> PreparedStep:
@@ -520,6 +529,7 @@ def build_chat_agent(
     is_subagent: bool = False,
     depth: int = 0,
     on_drained: Callable[[], None] | None = None,
+    response_message_id: int | None = None,
 ) -> ChatAgent:
     """Build a chat conversation independently of the current root's feature.
 
@@ -527,7 +537,20 @@ def build_chat_agent(
     responses, such as the web chat, enable them. `depth` counts levels below
     the root; an agent at `MAX_CHILD_DEPTH` cannot start agents.
     """
+    egress_context = (
+        None
+        if is_subagent or setup.egress_facts is None
+        else derive_chat_egress_context(
+            setup.egress_facts,
+            LlmDestination(
+                provider=llm.config.model_provider,
+                endpoint=llm.config.api_base,
+            ),
+        )
+    )
     return ChatAgent(
+        egress_context=egress_context,
+        response_message_id=response_message_id,
         create_subagent=chat_subagent_factory(
             setup=setup,
             llm=llm,

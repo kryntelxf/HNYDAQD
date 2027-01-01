@@ -35,6 +35,9 @@ from onyx.tools.tool_implementations.images.models import (
 )
 from onyx.tracing.flows import LLMFlow
 from tests.unit.onyx.agents.fakes import FakeModelClient
+from tests.unit.onyx.tools.egress_double import DOUBLE_GUARD
+
+pytestmark = pytest.mark.usefixtures("tool_egress")
 
 
 def _make_tool(
@@ -57,6 +60,7 @@ def _make_tool(
         mock_get_provider.return_value = mock_provider
 
         return ImageGenerationTool(
+            egress_guard=DOUBLE_GUARD,
             image_generation_credentials=MagicMock(),
             tool_id=1,
             chat_session_id=uuid4(),

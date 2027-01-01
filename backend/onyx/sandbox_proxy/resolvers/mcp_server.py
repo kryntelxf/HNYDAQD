@@ -15,6 +15,7 @@ from uuid import UUID
 
 from cachetools import TTLCache
 from mitmproxy import http
+from sqlalchemy.orm import Session
 
 from onyx.db.engine.sql_engine import get_session_with_tenant
 from onyx.db.enums import (
@@ -26,7 +27,7 @@ from onyx.db.mcp import (
     get_craft_enabled_mcp_servers,
     get_mcp_server_by_id,
     get_mcp_server_user_preferences,
-    user_can_access_mcp_server,
+    user_can_execute_mcp_server,
 )
 from onyx.db.models import MCPServer
 from onyx.db.users import fetch_user_by_id
@@ -51,7 +52,13 @@ from onyx.server.features.mcp.credentials import (
     mcp_token_expired,
     resolve_mcp_credentials,
 )
+from onyx.server.features.mcp.hnydaqd_outbound import carries_credentials
 from onyx.server.features.mcp.oauth import refresh_mcp_oauth_token_if_expired
+from onyx.tools.hnydaqd_egress_guard import (
+    ToolEgressDenied,
+    hnydaqd_sandbox_mcp_blocked,
+    recheck_credential_egress,
+)
 from onyx.utils.credential_audit import emit_credential_access
 from onyx.utils.logger import setup_logger
 from shared_configs.contextvars import CURRENT_TENANT_ID_CONTEXTVAR
@@ -59,6 +66,32 @@ from shared_configs.contextvars import CURRENT_TENANT_ID_CONTEXTVAR
 logger = setup_logger()
 
 _TARGET_CACHE_TTL_S = 30.0
+
+
+def _sandbox_credentials_blocked(tenant_id: str, server: MCPServer) -> bool:
+    """True when a CREDENTIAL grant does not cover this server now."""
+    token = CURRENT_TENANT_ID_CONTEXTVAR.set(tenant_id)
+    try:
+        recheck_credential_egress(server_url=server.server_url, tool_label=server.name)
+    except ToolEgressDenied:
+        return True
+    finally:
+        CURRENT_TENANT_ID_CONTEXTVAR.reset(token)
+    return False
+
+
+def _sandbox_mcp_blocked(db: Session, *, tenant_id: str, server: MCPServer) -> bool:
+    """Run the destination check under the request's tenant."""
+    token = CURRENT_TENANT_ID_CONTEXTVAR.set(tenant_id)
+    try:
+        return hnydaqd_sandbox_mcp_blocked(
+            db,
+            tool_label=server.name,
+            server_url=server.server_url,
+            carries_credentials=carries_credentials(server.auth_type),
+        )
+    finally:
+        CURRENT_TENANT_ID_CONTEXTVAR.reset(token)
 
 
 class MCPServerResolver(CredentialResolver):
@@ -162,6 +195,16 @@ class MCPServerResolver(CredentialResolver):
         user_id = ctx.sandbox.user_id
         with get_session_with_tenant(tenant_id=tenant_id) as db:
             server = get_mcp_server_by_id(server_id, db)
+            # HNYDAQD: authorize the destination before any credential is resolved
+            # or refreshed. A denial injects nothing.
+            if _sandbox_mcp_blocked(db, tenant_id=tenant_id, server=server):
+                raise CredentialUnavailableError(
+                    f"MCP server {server.id} has no active destination grant",
+                    sandbox_detail=(
+                        "This MCP server is not authorized for Craft. Ask a workspace "
+                        "admin to grant its destination."
+                    ),
+                )
             admin_managed = server.auth_performer == MCPAuthenticationPerformer.ADMIN
             if not server.available_in_craft:
                 # Flag flipped since the cache entry was built.
@@ -181,7 +224,7 @@ class MCPServerResolver(CredentialResolver):
                 raise CredentialUnavailableError(
                     f"user {short_log_id(user_id)} disabled MCP server {server.id} in Craft"
                 )
-            if not user_can_access_mcp_server(user, server.id, db):
+            if not user_can_execute_mcp_server(user, server.id, db):
                 # Not shared with this user — never inject admin creds for them.
                 raise CredentialUnavailableError(
                     f"user {short_log_id(user_id)} lacks access to MCP server "
@@ -194,6 +237,17 @@ class MCPServerResolver(CredentialResolver):
                     str(e), sandbox_detail=_connect_detail(server.name, admin_managed)
                 ) from e
             headers = creds.build_headers()
+            # HNYDAQD: a server without auth can still carry configured headers. Those
+            # are credentials too, so they need a CREDENTIAL grant before injection.
+            if headers and not carries_credentials(server.auth_type):
+                if _sandbox_credentials_blocked(tenant_id, server):
+                    raise CredentialUnavailableError(
+                        f"MCP server {server.id} has no active credential grant",
+                        sandbox_detail=(
+                            "This MCP server is not authorized for Craft. Ask a workspace "
+                            "admin to grant its destination."
+                        ),
+                    )
             credentials_ready = creds.can_authenticate()
             expired_oauth_config_id: int | None = None
             if (

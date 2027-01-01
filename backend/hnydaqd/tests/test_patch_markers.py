@@ -17,7 +17,7 @@ MARKERS = {
     "onyx/server/query_and_chat/chat_backend.py": ["resolve_hnydaqd_role"],
     "onyx/chat/process_message.py": ["check_user_files_for_providers"],
     "onyx/chat/renderer.py": ["StreamingLeakScanner", "_dlp_flush"],
-    "onyx/tools/tool_constructor.py": ["tool_removed_by_egress_guard"],
+    "onyx/tools/tool_constructor.py": ["hnydaqd_external_tool_blocked"],
     "onyx/tools/tool_implementations/search/search_tool.py": [
         "_apply_hnydaqd_gate",
         "hnydaqd_client",

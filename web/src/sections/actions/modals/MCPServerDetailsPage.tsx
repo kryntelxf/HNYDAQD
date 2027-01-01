@@ -118,11 +118,13 @@ export default function MCPServerDetailsPage({
     tools && defaultChat.data
       ? tools.some((tool) => defaultChat.data?.tool_ids.includes(tool.id))
       : server.default_chat_enabled === true;
+  // A policy-blocked server cannot be made usable by authenticating.
   const authenticationRequired =
-    server.status === MCPServerStatus.AWAITING_AUTH ||
-    server.connection_status === MCPConnectionStatus.NOT_CONNECTED ||
-    server.connection_status === MCPConnectionStatus.REAUTH_REQUIRED ||
-    tools?.length === 0;
+    !server.policy_blocked &&
+    (server.status === MCPServerStatus.AWAITING_AUTH ||
+      server.connection_status === MCPConnectionStatus.NOT_CONNECTED ||
+      server.connection_status === MCPConnectionStatus.REAUTH_REQUIRED ||
+      tools?.length === 0);
   const chatReady =
     !!defaultChat.data && !defaultChat.error && !!tools && !toolsError;
 
@@ -441,9 +443,15 @@ export default function MCPServerDetailsPage({
                     !chatReady ||
                     (!chatEnabled &&
                       authenticationRequired &&
-                      !can(server, "authenticate"))
+                      !can(server, "authenticate")) ||
+                    (!chatEnabled && server.policy_blocked === true)
                   }
                 />
+              )}
+              {server.policy_blocked === true && (
+                <Text font="secondary-body" color="text-03">
+                  {t("mcpServerPolicyBlocked")}
+                </Text>
               )}
               {settings.onyx_craft_available === true && (
                 <PluginAvailabilitySwitch

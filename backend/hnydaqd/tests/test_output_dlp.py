@@ -108,8 +108,9 @@ def test_text_shorter_than_shingle_is_not_registered() -> None:
     assert ProtectedContentRegistry().register("too short") == 0
 
 
-def test_gate_registers_raw_secret_released_to_private_llm(monkeypatch) -> None:
-    monkeypatch.setenv("HNYDAQD_PRIVATE_LLM_PROVIDERS", "ollama")
+def test_gate_registers_raw_secret_released_to_private_llm(
+    monkeypatch, verified_local_llm
+) -> None:
     chunk = FakeChunk("raw", SECRET, {MANAGED: "true", CLS: "RAW_SECRET"})
     d = gate_retrieved_chunks(
         [chunk], user_id="owner", user_role=UserRole.OWNER, llm_providers=["ollama"]
@@ -137,8 +138,7 @@ def test_confidential_not_registered_by_default(monkeypatch) -> None:
     assert default_registry.is_active() is False
 
 
-def test_threshold_can_be_lowered(monkeypatch) -> None:
-    monkeypatch.setenv("HNYDAQD_PRIVATE_LLM_PROVIDERS", "ollama")
+def test_threshold_can_be_lowered(monkeypatch, verified_local_llm) -> None:
     monkeypatch.setenv("HNYDAQD_NO_VERBATIM_LEVEL", "CONFIDENTIAL")
     chunk = FakeChunk("c", SECRET, {MANAGED: "true", CLS: "CONFIDENTIAL"})
     gate_retrieved_chunks(
@@ -158,3 +158,20 @@ def test_audit_event_has_no_secret_content() -> None:
 def test_register_helper_uses_default_registry() -> None:
     assert register_protected_text(SECRET) > 0
     assert default_registry.is_active() is True
+
+
+@pytest.fixture
+def verified_local_llm(monkeypatch):
+    """Test stub only: treat the LLM as a verified local model (PRIVATE).
+
+    Production never returns PRIVATE for an LLM. See test_llm_label_never_private.
+    This stub keeps the gate mechanics under test at a RAW_SECRET ceiling.
+    """
+    import hnydaqd.policy.retrieval as retrieval_module
+    from hnydaqd.providers.router import ProviderType
+
+    monkeypatch.setattr(
+        retrieval_module,
+        "classify_onyx_llm_provider",
+        lambda _provider: ProviderType.PRIVATE,
+    )

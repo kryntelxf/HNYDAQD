@@ -260,6 +260,9 @@ class ToolContext(BaseModel):
     # When False, don't pass memory context to search tools for query expansion
     # (but still pass it to the memory tool for persistence)
     inject_memories_in_prompt: bool = True
+    # The assistant ChatMessage this step answers. Generated files cite it, so
+    # their access follows its release state (G1). None means no provenance.
+    response_message_id: int | None = None
 
 
 class ToolCallInfo(BaseModel):

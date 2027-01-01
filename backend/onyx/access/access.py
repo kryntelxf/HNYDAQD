@@ -17,6 +17,7 @@ from onyx.access.utils import (
 from onyx.configs.constants import (
     CHAT_SESSION_ID_FILE_METADATA_KEY,
     PUBLIC_DOC_PAT,
+    RESPONSE_MESSAGE_ID_FILE_METADATA_KEY,
     DocumentSource,
     FileOrigin,
 )
@@ -44,6 +45,7 @@ from onyx.db.models import (
     User,
     UserFile,
 )
+from onyx.db.release_state_filters import release_display_filter
 from onyx.db.user_file import fetch_user_files_with_access_relationships
 from onyx.utils.variable_functionality import (
     fetch_ee_implementation_or_noop,
@@ -287,12 +289,18 @@ def user_can_access_chat_file(file_id: str, user: User, db_session: Session) -> 
         .join(ChatSession, ChatMessage.chat_session_id == ChatSession.id)
         .where(ChatSession.spawned_by_message_id.is_(None))
         .where(ChatMessage.files.op("@>")([{"id": file_id}]))
+        # Applies to the owner and to a share. A session flag never overrides a
+        # message's HELD, DISCARDED, or unknown status (SD-019).
+        .where(release_display_filter())
+        # A soft-deleted session grants no access, not even to its owner (G2).
+        .where(ChatSession.deleted.is_(False))
         .where(
             or_(
                 ChatSession.user_id == user.id,
                 and_(
                     ChatSession.shared_status == ChatSessionSharedStatus.PUBLIC,
-                    ChatSession.deleted.is_(False),
+                    # Protected sessions are never readable through a share (B5).
+                    ChatSession.protected_context.is_(False),
                 ),
             )
         )
@@ -322,28 +330,40 @@ def user_can_access_chat_file(file_id: str, user: User, db_session: Session) -> 
 def _user_can_access_chat_image_gen_file(
     file_metadata: object, user: User, db_session: Session
 ) -> bool:
-    raw_session_id = (
-        file_metadata.get(CHAT_SESSION_ID_FILE_METADATA_KEY)
-        if isinstance(file_metadata, dict)
-        else None
-    )
-    if raw_session_id is None:
-        # Written before generated files were stamped with their session.
-        return True
+    """Generated file: live session, and its response message is readable (G1).
+
+    The file needs both stamps. A file without its response message has no
+    provenance, so it is denied. The message's release state decides, as for
+    attachments, so HELD, DISCARDED, and unknown responses stay hidden.
+    """
+    if not isinstance(file_metadata, dict):
+        return False
+    raw_session_id = file_metadata.get(CHAT_SESSION_ID_FILE_METADATA_KEY)
+    raw_message_id = file_metadata.get(RESPONSE_MESSAGE_ID_FILE_METADATA_KEY)
+    if raw_session_id is None or raw_message_id is None:
+        # B5 closed the legacy path. Without provenance, nobody reads the file.
+        return False
     try:
         chat_session_id = UUID(str(raw_session_id))
     except ValueError:
         return False
+    if not isinstance(raw_message_id, int) or isinstance(raw_message_id, bool):
+        return False
 
     stmt = (
-        select(ChatSession.id)
+        select(ChatMessage.id)
+        .join(ChatSession, ChatMessage.chat_session_id == ChatSession.id)
+        .where(ChatMessage.id == raw_message_id)
         .where(ChatSession.id == chat_session_id)
+        # A soft-deleted session grants no access, not even to its owner (G2).
+        .where(ChatSession.deleted.is_(False))
+        .where(release_display_filter())
         .where(
             or_(
                 ChatSession.user_id == user.id,
                 and_(
                     ChatSession.shared_status == ChatSessionSharedStatus.PUBLIC,
-                    ChatSession.deleted.is_(False),
+                    ChatSession.protected_context.is_(False),
                 ),
             )
         )

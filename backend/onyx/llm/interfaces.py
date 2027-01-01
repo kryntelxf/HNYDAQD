@@ -3,6 +3,7 @@
 import abc
 from collections.abc import Generator
 
+from hnydaqd.policy.llm_egress import EgressContext
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from onyx.llm.cancellation import CancellationSignal
@@ -34,6 +35,8 @@ class GenerationContext(BaseModel):
     user_identity: LLMUserIdentity | None = None
     flow: LLMFlow | None = None
     content_mode: TraceContentMode | None = None
+    # Trusted egress context for this call (SD-024). None denies provider transmission.
+    egress: EgressContext | None = None
 
 
 class LlmRequestPolicy(BaseModel):

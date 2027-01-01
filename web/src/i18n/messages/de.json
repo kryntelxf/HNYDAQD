@@ -1262,7 +1262,8 @@
       "unavailable": "Dieser Server wurde möglicherweise gelöscht, oder Sie haben keinen Zugriff.",
       "retry": "Erneut versuchen",
       "availabilitySaved": "Verfügbarkeit aktualisiert"
-    }
+    },
+    "mcpServerPolicyBlocked": "Durch Richtlinie blockiert. Dieser Server kann für dich nicht ausgeführt werden. Gespeicherte Zugangsdaten bleiben unverändert."
   },
   "admin": {
     "decisionModels": {
@@ -12258,6 +12259,16 @@
       },
       "error": {
         "description": "Verbindung fehlgeschlagen. Versuchen Sie es erneut."
+      },
+      "blocked": {
+        "trigger": {
+          "label": "Durch Richtlinie blockierte Tools ({count})",
+          "tooltip": "Die Richtlinie deiner Organisation blockiert diese Tools. Wende dich an einen Administrator."
+        },
+        "description": "Durch Richtlinie blockiert. Gespeicherte Zugangsdaten bleiben erhalten, aber dieser Server kann für dich nicht ausgeführt werden."
+      },
+      "unavailable": {
+        "description": "Status nicht verfügbar. Bitte später erneut versuchen."
       }
     },
     "app": {
@@ -14959,7 +14970,8 @@
         "label": "Bibliothek verwalten…"
       },
       "mcpServer": {
-        "description": "MCP-Server"
+        "description": "MCP-Server",
+        "blockedByPolicy": "Durch Richtlinie blockiert"
       },
       "skills": {
         "label": "Skills"
@@ -15065,7 +15077,8 @@
     "inputBar": {
       "entryInfo": {
         "connected": "Verbunden",
-        "connectionRequired": "Verbindung erforderlich"
+        "connectionRequired": "Verbindung erforderlich",
+        "blockedByPolicy": "Durch Richtlinie blockiert. Ein Administrator muss den Zugriff ändern, um diesen Server zu verwenden."
       },
       "plusMenu": {
         "tooltip": "Dateien oder Skills hinzufügen"
@@ -15284,6 +15297,10 @@
       },
       "slide": {
         "counter": "Folie {current} von {total}"
+      },
+      "unavailable": {
+        "title": "Preview is temporarily unavailable",
+        "description": "Preview access controls are not implemented yet. Your file is not affected."
       }
     },
     "previewTab": {

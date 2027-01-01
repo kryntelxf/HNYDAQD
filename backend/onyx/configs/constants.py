@@ -465,6 +465,10 @@ class FileStoreType(str, Enum):
 # Key in FileRecord.file_metadata naming the chat session that produced a
 # CHAT_IMAGE_GEN file. user_can_access_chat_file scopes the file by it.
 CHAT_SESSION_ID_FILE_METADATA_KEY = "chat_session_id"
+# Key naming the assistant ChatMessage whose response produced a CHAT_IMAGE_GEN
+# file. Its release state decides access (G1). Absent means no provenance, so
+# the file is denied.
+RESPONSE_MESSAGE_ID_FILE_METADATA_KEY = "response_message_id"
 
 
 class FileOrigin(str, Enum):

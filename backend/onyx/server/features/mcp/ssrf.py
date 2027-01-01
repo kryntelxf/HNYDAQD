@@ -37,9 +37,9 @@ def validate_mcp_outbound_url(url: str, *, resolve_dns: bool = True) -> str:
 
 
 class _SSRFGuardAsyncTransport(httpx.AsyncHTTPTransport):
-    """SSRF-validates every request URL before sending. With
-    ``follow_redirects=True`` httpx re-enters the transport per hop, so redirect
-    targets are validated too."""
+    """SSRF-validates every request URL before sending. Redirects are not followed
+    by the MCP clients: a redirect target would skip the destination grant check,
+    and a 307 would resend a request body (for example a refresh token)."""
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         await run_in_threadpool(validate_mcp_outbound_url, str(request.url))
@@ -87,7 +87,7 @@ def mcp_ssrf_httpx_client_factory(
     in an SSRF-guarded transport. Signature matches ``McpHttpClientFactory``."""
     return httpx.AsyncClient(
         auth=auth,
-        follow_redirects=True,
+        follow_redirects=False,
         headers=headers,
         timeout=timeout
         or httpx.Timeout(_MCP_DEFAULT_TIMEOUT, read=_MCP_DEFAULT_SSE_READ_TIMEOUT),
@@ -103,7 +103,7 @@ def mcp_oauth_challenge_httpx_client_factory(
 ) -> httpx.AsyncClient:
     return httpx.AsyncClient(
         auth=auth,
-        follow_redirects=True,
+        follow_redirects=False,
         timeout=timeout,
         transport=_OAuthChallengeTransport(server_url, metadata_url),
     )

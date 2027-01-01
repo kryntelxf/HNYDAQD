@@ -13,6 +13,7 @@ from onyx.db.models import SearchSettings
 from onyx.document_index.chunk_content_enrichment import (
     generate_enriched_content_for_chunk_embedding,
 )
+from onyx.indexing.hnydaqd_egress import assert_indexing_embedding_allowed
 from onyx.indexing.indexing_heartbeat import IndexingHeartbeatInterface
 from onyx.indexing.models import ChunkEmbedding, DocAwareChunk, IndexChunk
 from onyx.natural_language_processing.embedding_rate_limit import (
@@ -33,9 +34,6 @@ from hnydaqd.config import (
     ClassificationLevel,
 )
 from hnydaqd.policy.retrieval import classification_from_metadata
-from hnydaqd.providers.onyx import (
-    assert_onyx_embedding_provider_allowed,
-)
 
 
 logger = setup_logger()
@@ -163,17 +161,16 @@ class DefaultIndexingEmbedder(IndexingEmbedder):
     ) -> list[IndexChunk]:
         """Add embeddings to chunks after enforcing HNYDAQD policy."""
 
-        highest_classification = (
-            self._highest_hnydaqd_classification(chunks)
-        )
-
-        assert_onyx_embedding_provider_allowed(
-            (
+        # Gate before any chunk text reaches the embedding model.
+        assert_indexing_embedding_allowed(
+            [chunk.source_document for chunk in chunks],
+            provider=(
                 self.provider_type.value
                 if self.provider_type is not None
                 else None
             ),
-            highest_classification,
+            endpoint=self.api_url,
+            local_endpoint=self.embedding_model.local_endpoint,
         )
 
         # All chunks at this point must have some non-empty content.

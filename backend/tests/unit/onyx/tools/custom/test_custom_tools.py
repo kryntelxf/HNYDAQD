@@ -26,6 +26,7 @@ from onyx.tools.tool_implementations.custom.openapi_parsing import (
 from onyx.tools.tool_name import sanitize_tool_name
 from onyx.utils.headers import HeaderItemDict
 from onyx.utils.url import SSRFException
+from tests.unit.onyx.tools.egress_double import DOUBLE_GUARD
 
 # Kwargs the tool passes on self-hosted below DISABLED.
 _REQUEST_KWARGS: dict[str, Any] = {
@@ -34,6 +35,9 @@ _REQUEST_KWARGS: dict[str, Any] = {
     "block_loopback_and_link_local": True,
     "block_link_local_only": False,
 }
+
+
+pytestmark = pytest.mark.usefixtures("tool_egress")
 
 
 def _set_ssrf_level(
@@ -128,6 +132,7 @@ class TestCustomTool(unittest.TestCase):
         mock_request.return_value = mock_response
 
         tools = build_custom_tools_from_openapi_schema_and_headers(
+            egress_guard=DOUBLE_GUARD,
             tool_id=-1,  # dummy tool id
             openapi_schema=self.openapi_schema,
             dynamic_schema_info=self.dynamic_schema_info,
@@ -174,6 +179,7 @@ class TestCustomTool(unittest.TestCase):
         mock_request.return_value = mock_response
 
         tools = build_custom_tools_from_openapi_schema_and_headers(
+            egress_guard=DOUBLE_GUARD,
             tool_id=-1,  # dummy tool id
             openapi_schema=self.openapi_schema,
             dynamic_schema_info=self.dynamic_schema_info,
@@ -226,6 +232,7 @@ class TestCustomTool(unittest.TestCase):
             {"key": "Custom-Header", "value": "CustomValue"},
         ]
         tools = build_custom_tools_from_openapi_schema_and_headers(
+            egress_guard=DOUBLE_GUARD,
             tool_id=-1,  # dummy tool id
             openapi_schema=self.openapi_schema,
             custom_headers=custom_headers,
@@ -271,6 +278,7 @@ class TestCustomTool(unittest.TestCase):
 
         custom_headers: list[HeaderItemDict] = []
         tools = build_custom_tools_from_openapi_schema_and_headers(
+            egress_guard=DOUBLE_GUARD,
             tool_id=-1,  # dummy tool id
             openapi_schema=self.openapi_schema,
             custom_headers=custom_headers,
@@ -353,6 +361,7 @@ class TestCustomTool(unittest.TestCase):
         validate_openapi_schema(schema)
 
         tools = build_custom_tools_from_openapi_schema_and_headers(
+            egress_guard=DOUBLE_GUARD,
             tool_id=-1,
             openapi_schema=schema,
             custom_headers=[
@@ -430,6 +439,7 @@ class TestCustomTool(unittest.TestCase):
         validate_openapi_schema(schema)
 
         tools = build_custom_tools_from_openapi_schema_and_headers(
+            egress_guard=DOUBLE_GUARD,
             tool_id=-1,
             openapi_schema=schema,
             dynamic_schema_info=DynamicSchemaInfo(
@@ -574,6 +584,7 @@ if __name__ == "__main__":
 @pytest.mark.parametrize("status_code", [200, 401, 403, 500])
 def test_custom_tool_http_outcome_sets_shared_error_flag(status_code: int) -> None:
     tools = build_custom_tools_from_openapi_schema_and_headers(
+        egress_guard=DOUBLE_GUARD,
         tool_id=1,
         openapi_schema={
             "openapi": "3.0.0",
@@ -622,6 +633,7 @@ def test_custom_tool_file_response_is_serialized_for_llm(
     content_type: str, response_type: str
 ) -> None:
     tools = build_custom_tools_from_openapi_schema_and_headers(
+        egress_guard=DOUBLE_GUARD,
         tool_id=1,
         openapi_schema={
             "openapi": "3.0.0",
@@ -806,7 +818,7 @@ def test_save_rejects_invalid_server_url(servers: list[dict[str, Any]] | None) -
 
 def _run_ping(server_url: str) -> ToolResult:
     tool = build_custom_tools_from_openapi_schema_and_headers(
-        tool_id=1, openapi_schema=_schema(server_url)
+        egress_guard=DOUBLE_GUARD, tool_id=1, openapi_schema=_schema(server_url)
     )[0]
     response = tool.run(
         ToolInvocation(

@@ -3,16 +3,20 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
 from google.auth.credentials import Credentials
+from hnydaqd.providers.router import ProviderRoutingError
 
 from onyx.configs.constants import DocumentSource
 from onyx.connectors.models import Document, TextSection
 from onyx.db.models import CloudEmbeddingProvider, SearchSettings
 from onyx.indexing.embedder import DefaultIndexingEmbedder
-from onyx.indexing.models import ChunkEmbedding, DocAwareChunk, IndexChunk
-from shared_configs.enums import EmbeddingProvider, EmbedTextType
+from onyx.indexing.models import DocAwareChunk
+from shared_configs.enums import EmbeddingProvider
 
 
-def test_saved_workload_identity_embeds_indexing_chunks_and_titles() -> None:
+def test_saved_workload_identity_is_refused_for_unbound_data_before_any_request() -> (
+    None
+):
+    """Unbound indexing data is RAW_SECRET. Refused before any provider request."""
     settings = SearchSettings(
         model_name="gemini-embedding-2",
         normalize=False,
@@ -66,17 +70,15 @@ def test_saved_workload_identity_embeds_indexing_chunks_and_titles() -> None:
             "google.auth.default",
             return_value=(MagicMock(spec=Credentials), "cluster-project"),
         ),
-        patch("google.genai.Client", return_value=client) as genai,
+        patch("google.genai.Client", return_value=client),
         patch("onyx.natural_language_processing.search_nlp_models.get_tokenizer"),
     ):
         embedder = DefaultIndexingEmbedder.from_db_search_settings(settings)
-        result = embedder.embed_chunks([chunk])
+        with pytest.raises(ProviderRoutingError):
+            embedder.embed_chunks([chunk])
 
-    assert result[0].embeddings.full_embedding == [0.1, 0.2]
-    # Only the chunk text is embedded; titles get no separate embedding.
-    assert client.aio.models.embed_content.call_count == 1
-    assert genai.call_args.kwargs["project"] == "vertex-project"
-    assert genai.call_args.kwargs["location"] == "global"
+    # The refusal happens before the client sends anything.
+    assert client.aio.models.embed_content.call_count == 0
 
 
 @pytest.fixture
@@ -89,9 +91,10 @@ def mock_embedding_model() -> Generator[Mock, None, None]:
     "chunk_context, doc_summary",
     [("Test chunk context", "Test document summary"), ("", "")],
 )
-def test_default_indexing_embedder_embed_chunks(
+def test_default_indexing_embedder_refuses_unbound_chunks_before_model(
     mock_embedding_model: Mock, chunk_context: str, doc_summary: str
 ) -> None:
+    # Unbound data (no bound connector pair) is RAW_SECRET: no model call.
     # Setup
     embedder = DefaultIndexingEmbedder(
         model_name="test-model",
@@ -138,24 +141,9 @@ def test_default_indexing_embedder_embed_chunks(
         )
     ]
 
-    # Execute
-    result: list[IndexChunk] = embedder.embed_chunks(chunks)
+    # Execute: refused before the model
+    with pytest.raises(ProviderRoutingError):
+        embedder.embed_chunks(chunks)
 
-    # Assert
-    assert len(result) == 1
-    assert isinstance(result[0], IndexChunk)
-    assert result[0].content == "Test chunk"
-    assert result[0].embeddings == ChunkEmbedding(
-        full_embedding=[1.0, 2.0, 3.0],
-        mini_chunk_embeddings=[],
-    )
-    # Verify the embedding model was called exactly as follows
-    mock_embedding_model.return_value.encode.assert_any_call(
-        texts=[f"Title: {doc_summary}Test chunk{chunk_context}"],
-        text_type=EmbedTextType.PASSAGE,
-        large_chunks_present=False,
-        tenant_id=None,
-        request_id=None,
-    )
-    # Titles get no separate embedding call.
-    assert mock_embedding_model.return_value.encode.call_count == 1
+    # Assert: no model call and no encode request
+    mock_embedding_model.return_value.encode.assert_not_called()

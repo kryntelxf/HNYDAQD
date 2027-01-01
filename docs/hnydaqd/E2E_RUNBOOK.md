@@ -27,9 +27,11 @@ Containers must reach it. Use the host's IP, for example `http://HOST_IP:8099/v1
 In `deployment/hnydaqd/.env.hnydaqd` set only:
 
 ```bash
-# The default embedding model server runs inside your boundary. Without this,
-# RAW_SECRET documents cannot even be embedded.
+# The embedding model server must use an IP literal in a private range (not a
+# hostname). Set MODEL_SERVER_HOST to that IP and declare the same host:port here.
+# Without this, RAW_SECRET documents cannot be embedded.
 HNYDAQD_EMBEDDING_MODEL_SERVER_PRIVATE=true
+HNYDAQD_EMBEDDING_MODEL_SERVER_ENDPOINT=<ip>:<port>
 HNYDAQD_AUDIT_FILE=/var/log/onyx/hnydaqd-audit.jsonl
 ```
 
@@ -98,20 +100,20 @@ Expected: `RESULT: OK`.
 
 ## 7. Phase 3: a model declared private
 
-Set `HNYDAQD_PRIVATE_LLM_PROVIDERS=openai` (declares the mock private), restart,
-restart the mock with `--echo --log /tmp/llm_phase3.jsonl`.
+Set `HNYDAQD_PRIVATE_LLM_PROVIDERS=openai` (a label), restart, restart the mock
+with `--echo --log /tmp/llm_phase3.jsonl`. A label must not grant PRIVATE.
 
-- As the admin ask about ALPHA. Expected: the mock log contains ALPHA
-  (`--require "seventy three units"`) because an OWNER may use RAW_SECRET on a
-  private model, and the visible answer shows `[REDACTED]` instead of the ALPHA
-  text (output DLP; the echoing mock is the worst case).
+- As the admin ask about ALPHA. Expected: the mock log does not contain ALPHA
+  (`--forbid "seventy three units"`). The model receives no RAW_SECRET context,
+  even for an OWNER.
 - Restart the mock with a fresh log, then as the investor ask about ALPHA.
   Expected: `--forbid "seventy three units"` passes.
 
 ## 8. Phase 4: tools and files (optional)
 
 - With the private declaration still set, external tools (web search, MCP,
-  custom) should be absent from the tool list.
+  custom) should be absent from the tool list unless a `tool` grant exists for
+  their destination.
 - Attach a file in chat on the external-model setup (undeclared provider):
   expected rejection naming the classification.
 

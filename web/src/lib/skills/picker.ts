@@ -32,6 +32,9 @@ export interface PickerMcpServer {
   name: string;
   serverUrl: string;
   authenticated: boolean;
+  // Policy stops this user from running the server. It never offers a connect
+  // path, and it cannot be picked as a prompt entry.
+  policyBlocked: boolean;
 }
 
 export type PickerEntry = PickerSkill | PickerApp | PickerMcpServer;
@@ -107,6 +110,7 @@ export function toPickerSections(
       // Whether Craft can actually authenticate this user against the server,
       // not whether a credential row exists. See `craft_connected`.
       authenticated: server.craft_connected ?? false,
+      policyBlocked: server.policy_blocked === true,
     });
   }
 
@@ -210,9 +214,8 @@ export function pickerEntryConnectionPath(
         : `${CRAFT_APPS_PATH}?connect=${entry.externalAppId}`;
     // MCP servers have no per-server deep link; land on the MCP tab instead.
     case "mcp":
-      return entry.authenticated
-        ? null
-        : `${CRAFT_APPS_PATH}?${CRAFT_APPS_TAB_PARAM}=mcp`;
+      if (entry.policyBlocked || entry.authenticated) return null;
+      return `${CRAFT_APPS_PATH}?${CRAFT_APPS_TAB_PARAM}=mcp`;
   }
 }
 
@@ -221,11 +224,14 @@ export function filterPickerSections(
   query: string
 ): PickerSections {
   const q = query.trim().toLowerCase();
-  if (!q) return sections;
+  // A policy-blocked server has no use action, so the prompt picker omits it,
+  // even when the query is empty.
+  const usableServers = sections.mcpServers.filter((m) => !m.policyBlocked);
+  if (!q) return { ...sections, mcpServers: usableServers };
   return {
     skills: sections.skills.filter((s) => matchesQuery(s, q)),
     apps: sections.apps.filter((a) => matchesQuery(a, q)),
-    mcpServers: sections.mcpServers.filter((m) => matchesQuery(m, q)),
+    mcpServers: usableServers.filter((m) => matchesQuery(m, q)),
   };
 }
 

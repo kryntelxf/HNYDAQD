@@ -1,6 +1,12 @@
 import json
 from typing import Any, cast
 
+from hnydaqd.policy.outbound_slack import (
+    ContentOrigin,
+    slack_destination_authorized,
+    slack_outbound_allowed,
+)
+from hnydaqd.policy.release_state import external_destination_readable
 from slack_sdk import WebClient
 from slack_sdk.models.blocks import SectionBlock
 from slack_sdk.models.views import View
@@ -16,7 +22,10 @@ from onyx.context.search.models import SavedSearchDoc, SearchDoc
 from onyx.db.chat import get_chat_message, translate_db_message_to_chat_message_detail
 from onyx.db.engine.sql_engine import get_session_with_current_tenant
 from onyx.db.feedback import create_chat_message_feedback, create_doc_retrieval_feedback
+from onyx.db.models import ChatSession
 from onyx.db.users import get_user_by_email
+from onyx.error_handling.error_codes import OnyxErrorCode
+from onyx.error_handling.exceptions import OnyxError
 from onyx.onyxbot.slack.blocks import (
     build_follow_up_resolved_blocks,
     build_slack_response_blocks,
@@ -244,6 +253,26 @@ def handle_publish_ephemeral_message_button(
         except Exception as e:
             logger.error("Failed to get chat message: %s", e)
             raise e
+
+        # Slack is an external destination. Protected content never goes there (B4).
+        chat_session = db_session.get(ChatSession, chat_message.chat_session_id)
+        session_protected = chat_session is None or chat_session.protected_context
+        if not external_destination_readable(
+            chat_message.protection_class,
+            chat_message.release_status,
+            session_protected=session_protected,
+        ) or not slack_outbound_allowed(
+            # Stored messages carry no origin yet, so origin is UNKNOWN (SD-021).
+            origin=ContentOrigin.UNKNOWN,
+            classification=chat_message.protection_class,
+            release_status=chat_message.release_status,
+            session_protected=session_protected,
+            destination_authorized=slack_destination_authorized(),
+        ):
+            raise OnyxError(
+                OnyxErrorCode.PROTECTED_CONTEXT_DENIED,
+                "Protected content is not sent to Slack",
+            )
 
         chat_message_detail = translate_db_message_to_chat_message_detail(chat_message)
 

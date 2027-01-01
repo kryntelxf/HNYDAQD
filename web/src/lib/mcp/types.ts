@@ -32,6 +32,8 @@ export interface MCPServer {
   // Whether Craft can produce auth headers for the user's sandbox sessions.
   // Only the Craft listing computes it.
   craft_connected?: boolean;
+  // True when policy blocks execution. connection_status still reports stored credentials.
+  policy_blocked?: boolean;
   auth_template?: MCPAuthTemplate | null;
   admin_credentials?: Record<string, string>;
   user_credentials?: Record<string, string>;
@@ -158,6 +160,7 @@ export type MCPAuthenticationServer = Pick<
   | "auth_type"
   | "auth_performer"
   | "auth_template"
+  | "policy_blocked"
   | "connection_status"
   | "user_credentials"
   | "transport"

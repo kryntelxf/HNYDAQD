@@ -1070,4 +1070,6 @@ def create_chat_agent(
             with_subagents=with_subagents,
             additional_context=setup.additional_context,
             preferred_tool_id=preferred_tool_id,
+            # Generated files cite this response message for their release state (G1).
+            response_message_id=setup.responses[response_index].message_id,
         )

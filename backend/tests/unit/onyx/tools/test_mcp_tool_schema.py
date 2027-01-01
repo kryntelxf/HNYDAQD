@@ -29,6 +29,9 @@ from onyx.tools.tool_implementations.mcp.mcp_tool import (
     MCPTool,
     _normalize_parameters_schema,
 )
+from tests.unit.onyx.tools.egress_double import DOUBLE_GUARD
+
+pytestmark = pytest.mark.usefixtures("tool_egress")
 
 
 class TestNormalizeParametersSchema:
@@ -137,6 +140,7 @@ def _make_tool(
         oauth_token_endpoint=None,
     )
     return MCPTool(
+        egress_guard=DOUBLE_GUARD,
         tool_id=1,
         mcp_server=mcp_server,
         tool_name=tool_name,

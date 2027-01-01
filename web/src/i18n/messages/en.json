@@ -81,6 +81,7 @@
     }
   },
   "actions": {
+    "mcpServerPolicyBlocked": "Blocked by policy. This server cannot run for you. Your stored credentials are unchanged.",
     "actionButtons": {
       "authenticateButton": {
         "ariaLabel": "Set up authentication for {serverName}",
@@ -12227,6 +12228,16 @@
   },
   "chat": {
     "mcpConnections": {
+      "blocked": {
+        "trigger": {
+          "label": "Tools blocked by policy ({count})",
+          "tooltip": "Your organization's policy blocks these tools. Contact an administrator."
+        },
+        "description": "Blocked by policy. Stored credentials are kept, but this server cannot run for you."
+      },
+      "unavailable": {
+        "description": "Status unavailable. Try again later."
+      },
       "trigger": {
         "label": "Tools need credentials ({count})",
         "tooltip": "Some tools are unavailable until you connect your account or add credentials."
@@ -14959,7 +14970,8 @@
         "label": "Manage library…"
       },
       "mcpServer": {
-        "description": "MCP server"
+        "description": "MCP server",
+        "blockedByPolicy": "Blocked by policy"
       },
       "skills": {
         "label": "Skills"
@@ -15065,7 +15077,8 @@
     "inputBar": {
       "entryInfo": {
         "connected": "Connected",
-        "connectionRequired": "Connection required"
+        "connectionRequired": "Connection required",
+        "blockedByPolicy": "Blocked by policy. An administrator must change access to use this server."
       },
       "plusMenu": {
         "tooltip": "Add files or skills"
@@ -15284,6 +15297,10 @@
       },
       "slide": {
         "counter": "Slide {current} of {total}"
+      },
+      "unavailable": {
+        "title": "Preview is temporarily unavailable",
+        "description": "Preview access controls are not implemented yet. Your file is not affected."
       }
     },
     "previewTab": {

@@ -1634,7 +1634,8 @@ def upsert_persona(
         if not tools and tool_ids:
             raise ValueError("Tools not found")
 
-        # Existing tools survive access revocation; newly attached tools require access.
+        # Only newly attached tools are checked here. Existing MCP tools are checked
+        # again on each call (MCPTool._run) and at build time, so revoked access ends them.
         if user is not None:
             # local import to avoid circular import (mirrors built_in_tools below)
             from onyx.db.mcp import user_can_access_mcp_server
