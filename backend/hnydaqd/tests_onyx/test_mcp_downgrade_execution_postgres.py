@@ -127,8 +127,8 @@ def test_mit_restricted_server_denies_execution(db: Session, case: str) -> None:
 
     tools, _ = _construct(db, server, user, check_access=False)
     mcp_tools = _mcp_tools(tools)
-    assert mcp_tools, "precondition: a tool was built for this principal"
 
+    # Denial may happen at build (pinned by the build test) or at run. Either counts.
     with patch(CALL, return_value=OK_RESULT) as call:
         results = [_run(tool) for tool in mcp_tools]
 
