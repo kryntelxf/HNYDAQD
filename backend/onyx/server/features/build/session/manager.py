@@ -69,6 +69,10 @@ from onyx.server.features.build.interactive_turns.state import (
     acquire_active_turn_lock,
     get_active_turn,
 )
+from onyx.server.features.build.sandbox.artifact_paths import (
+    ArtifactPathError,
+    normalize_servable_path,
+)
 from onyx.server.features.build.sandbox.factory import get_sandbox_manager
 from onyx.server.features.build.sandbox.image.sandbox_daemon.models import (
     FilesystemEntry,
@@ -1405,7 +1409,7 @@ class SessionManager:
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zip_file:
             for workspace_path, arcname in files:
                 try:
-                    content = self._sandbox_manager.read_file(
+                    content = self._sandbox_manager.read_artifact_file(
                         sandbox_id=sandbox_id,
                         session_id=session_id,
                         path=workspace_path,
@@ -1504,19 +1508,25 @@ class SessionManager:
             return None
         _, sandbox = resolved
 
+        # Only outputs/ and attachments/ are servable. Denials read as not found (G4).
+        try:
+            relative = normalize_servable_path(path)
+        except ArtifactPathError:
+            return None
+
         # Extract filename from path
-        filename = Path(path).name
+        filename = Path(relative).name
 
         # Filter out opencode.json files
         if filename == "opencode.json":
             return None
 
-        # Use sandbox manager to read file (works for both local and K8s)
+        # The sandbox resolves symlinks before it checks the served roots (G4).
         try:
-            content = self._sandbox_manager.read_file(
+            content = self._sandbox_manager.read_artifact_file(
                 sandbox_id=sandbox.id,
                 session_id=session_id,
-                path=path,
+                path=relative,
             )
         except ValueError as e:
             # read_file raises ValueError for not found or directory
@@ -1594,19 +1604,21 @@ class SessionManager:
         if resolved is None:
             return None
         _, sandbox = resolved
+        # Only outputs/ and attachments/ sources may be converted (G4).
+        relative = normalize_servable_path(path)
 
         # Validate file extension
-        if Path(path).suffix.lower() not in {".ppt", ".pptx"}:
+        if Path(relative).suffix.lower() not in {".ppt", ".pptx"}:
             raise ValueError("Only .ppt and .pptx files are supported for preview")
 
         # Compute cache directory from path hash
-        path_hash: str = hashlib.sha256(path.encode()).hexdigest()[:12]
+        path_hash: str = hashlib.sha256(relative.encode()).hexdigest()[:12]
         cache_dir = f"outputs/.pptx-preview/{path_hash}"
 
         slide_paths, cached = self._sandbox_manager.generate_document_preview(
             sandbox_id=sandbox.id,
             session_id=session_id,
-            document_path=path,
+            document_path=relative,
             cache_dir=cache_dir,
         )
 
@@ -1624,22 +1636,21 @@ class SessionManager:
         if resolved is None:
             return None
         _, sandbox = resolved
-        source: Path = Path(path)
-        if source.is_absolute() or ".." in source.parts:
-            raise ValueError("Path traversal is not allowed")
+        relative = normalize_servable_path(path)
+        source: Path = Path(relative)
         if source.suffix.lower() not in {".pdf", ".ppt", ".pptx"}:
             raise ValueError("Only PDF and PowerPoint files support thumbnails")
-        path_hash: str = hashlib.sha256(path.encode()).hexdigest()[:12]
+        path_hash: str = hashlib.sha256(relative.encode()).hexdigest()[:12]
         pages, _ = self._sandbox_manager.generate_document_preview(
             sandbox_id=sandbox.id,
             session_id=session_id,
-            document_path=path,
+            document_path=relative,
             cache_dir=f"outputs/.document-thumbnails/{path_hash}",
             first_page_only=True,
         )
         if not pages:
             raise ValueError("Document produced no thumbnail")
-        return self._sandbox_manager.read_file(
+        return self._sandbox_manager.read_artifact_file(
             sandbox_id=sandbox.id, session_id=session_id, path=pages[0]
         )
 
@@ -1813,25 +1824,31 @@ class SessionManager:
             return None
         _, sandbox = resolved
 
+        # Only the outputs/ and attachments/ roots may be zipped (G4).
+        try:
+            relative = normalize_servable_path(path, allow_root=True)
+        except ArtifactPathError:
+            return None
+
         try:
             self._sandbox_manager.list_directory(
                 sandbox_id=sandbox.id,
                 session_id=session_id,
-                path=path,
+                path=relative,
             )
         except ValueError:
             return None
 
-        prefix_len = len(path) + 1  # +1 for trailing slash
+        prefix_len = len(relative) + 1  # +1 for trailing slash
         files = self._walk_sandbox_dir(
             sandbox.id,
             session_id,
-            path,
+            relative,
             arcname_for=lambda p: p[prefix_len:],
         )
         zip_bytes = self._zip_files(sandbox.id, session_id, files)
 
-        safe_name = _sanitize_zip_basename(Path(path).name, allow_dots=True)
+        safe_name = _sanitize_zip_basename(Path(relative).name, allow_dots=True)
         return zip_bytes, f"{safe_name}.zip"
 
     # =========================================================================

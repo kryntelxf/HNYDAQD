@@ -72,6 +72,10 @@ from onyx.server.features.build.configs import (
     SANDBOX_PROXY_NAMESPACE,
     SANDBOX_SERVICE_ACCOUNT_NAME,
 )
+from onyx.server.features.build.sandbox.artifact_paths import (
+    artifact_guard_script,
+    normalize_servable_path,
+)
 from onyx.server.features.build.sandbox.base import (
     SandboxManager,
     document_preview_command,
@@ -2279,6 +2283,38 @@ echo "{SESSION_CONFIG_COMPLETE_SENTINEL}"
         except ApiException as e:
             raise RuntimeError(f"Failed to read file: {e}") from e
 
+    def read_artifact_file(
+        self, sandbox_id: UUID, session_id: UUID, path: str
+    ) -> bytes:
+        """Read an artifact, judged after symlinks resolve inside the pod (G4)."""
+        relative = normalize_servable_path(path)
+        pod_name = self._get_pod_name(str(sandbox_id))
+        script = artifact_guard_script(
+            f"/workspace/sessions/{session_id}", relative, emit_bytes=True
+        )
+        try:
+            resp = k8s_stream(
+                self._stream_core_api.connect_get_namespaced_pod_exec,
+                name=pod_name,
+                namespace=self._namespace,
+                container=_SANDBOX_CONTAINER_NAME,
+                command=["/bin/sh", "-c", script],
+                stderr=True,
+                stdin=False,
+                stdout=True,
+                tty=False,
+            )
+        except ApiException as e:
+            raise RuntimeError(f"Failed to read file: {e}") from e
+
+        if "ERROR_NOT_FOUND" in resp:
+            raise ValueError(f"File not found: {path}")
+        try:
+            return base64.b64decode(resp.strip())
+        except binascii.Error as e:
+            logger.error("Failed to decode base64 content: %s", e)
+            raise RuntimeError(f"Failed to decode file content: {e}") from e
+
     def get_webapp_url(self, sandbox_id: UUID, port: int) -> str:
         """Get the webapp URL for a session's Next.js server.
 
@@ -2311,16 +2347,9 @@ echo "{SESSION_CONFIG_COMPLETE_SENTINEL}"
         """
         pod_name = self._get_pod_name(str(sandbox_id))
 
-        # Security: sanitize paths
-        document_path_obj = Path(document_path.lstrip("/"))
-        document_clean_parts = [p for p in document_path_obj.parts if p != ".."]
-        clean_document = (
-            str(Path(*document_clean_parts)) if document_clean_parts else "."
-        )
-
-        cache_path_obj = Path(cache_dir.lstrip("/"))
-        cache_clean_parts = [p for p in cache_path_obj.parts if p != ".."]
-        clean_cache = str(Path(*cache_clean_parts)) if cache_clean_parts else "."
+        # Security: only outputs/ and attachments/ paths reach the converter (G4).
+        clean_document = normalize_servable_path(document_path)
+        clean_cache = normalize_servable_path(cache_dir)
 
         session_root = f"/workspace/sessions/{session_id}"
         document_abs = f"{session_root}/{clean_document}"

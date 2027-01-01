@@ -91,6 +91,7 @@ MAX_UPLOAD_FILES_PER_SESSION = int(
 MAX_TOTAL_UPLOAD_SIZE_MB = int(os.environ.get("BUILD_MAX_TOTAL_UPLOAD_SIZE_MB", "200"))
 MAX_TOTAL_UPLOAD_SIZE_BYTES = MAX_TOTAL_UPLOAD_SIZE_MB * 1024 * 1024
 ATTACHMENTS_DIRECTORY = "attachments"
+OUTPUTS_DIRECTORY = "outputs"
 
 # ==============================================================================
 # Kubernetes sandbox (SANDBOX_BACKEND=kubernetes)

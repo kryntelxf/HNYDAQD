@@ -102,6 +102,10 @@ from onyx.server.features.build.configs import (
     SANDBOX_PROXY_INJECTED_PLACEHOLDER,
     SANDBOX_PROXY_PORT,
 )
+from onyx.server.features.build.sandbox.artifact_paths import (
+    artifact_guard_script,
+    normalize_servable_path,
+)
 from onyx.server.features.build.sandbox.base import (
     SandboxManager,
     document_preview_command,
@@ -1999,6 +2003,29 @@ fi
         except binascii.Error as e:
             raise RuntimeError(f"Failed to decode file content: {e}") from e
 
+    def read_artifact_file(
+        self, sandbox_id: UUID, session_id: UUID, path: str
+    ) -> bytes:
+        """Read an artifact, judged after symlinks resolve inside the container (G4)."""
+        relative = normalize_servable_path(path)
+        container = self._require_container(sandbox_id)
+        script = artifact_guard_script(
+            f"{SESSIONS_ROOT}/{session_id}", relative, emit_bytes=True
+        )
+        try:
+            result = _run_in_container_as_sandbox_user(
+                container, ["/bin/sh", "-c", script], check=False
+            )
+        except ExecError as e:
+            raise RuntimeError(f"Failed to read file: {e}") from e
+
+        if "ERROR_NOT_FOUND" in result.stdout_text:
+            raise ValueError(f"File not found: {path}")
+        try:
+            return base64.b64decode(result.stdout_text.strip())
+        except binascii.Error as e:
+            raise RuntimeError(f"Failed to decode file content: {e}") from e
+
     def upload_file(
         self,
         sandbox_id: UUID,
@@ -2298,8 +2325,8 @@ echo WRITE_OK"""
         first_page_only: bool = False,
     ) -> tuple[list[str], bool]:
         container = self._require_container(sandbox_id)
-        clean_document = _sanitize_relative_path(document_path)
-        clean_cache = _sanitize_relative_path(cache_dir)
+        clean_document = normalize_servable_path(document_path)
+        clean_cache = normalize_servable_path(cache_dir)
         session_root = f"{SESSIONS_ROOT}/{session_id}"
         document_abs = f"{session_root}/{clean_document}"
         cache_abs = f"{session_root}/{clean_cache}"
