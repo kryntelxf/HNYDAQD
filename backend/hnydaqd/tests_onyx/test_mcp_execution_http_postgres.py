@@ -224,6 +224,32 @@ def test_http_oauth_connect_private_denied_before_outbound(
     assert _config_rows(db, server.id) == 0
 
 
+@pytest.mark.parametrize("case", PRINCIPALS)
+def test_http_oauth_discover_private_denied_before_outbound(
+    db: Session, tenant: str, case: str
+) -> None:
+    url = new_endpoint()
+    _grants(db, url)
+    server = _persisted_server(db, url, public=False)
+    server.auth_type = MCPAuthenticationType.OAUTH
+    db.commit()
+    actor = _actor(db, server, case, Permission.MANAGE_ACTIONS)
+
+    with (
+        patch.object(api, "require_mcp_outbound") as outbound,
+        patch.object(api, "discover_oauth_capabilities", new=AsyncMock()) as discover,
+    ):
+        response = _client(db, actor).post(
+            "/admin/mcp/oauth/discover",
+            json={"server_id": server.id},
+            headers={"X-Test-Tenant": tenant},
+        )
+
+    discover.assert_not_awaited()
+    outbound.assert_not_called()
+    _assert_denied(response.json())
+
+
 # OAuth callback: denied before the code exchange, and no token is persisted.
 
 
