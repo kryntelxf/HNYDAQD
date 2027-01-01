@@ -89,7 +89,12 @@ def _grants(db: Session, url: str) -> None:
 
 
 def _admin(db: Session) -> User:
-    return user_with(db, "mcp-admin", [Permission.FULL_ADMIN_PANEL_ACCESS])
+    """Admin through the user's global permission set, not an HNYDAQD assignment row."""
+    admin = make_user(f"mcp-admin-{uuid4().hex[:8]}@example.com", admin=True)
+    db.add(admin)
+    db.flush()
+    db.commit()
+    return admin
 
 
 def _restricted_principal(db: Session, server: MCPServer, case: str) -> User:
