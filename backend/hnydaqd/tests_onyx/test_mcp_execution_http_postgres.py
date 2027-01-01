@@ -104,8 +104,9 @@ def _setup_body(
         server_url=url,
         auth_type=MCPAuthenticationType.API_TOKEN,
         auth_performer=MCPAuthenticationPerformer.PER_USER,
+        # No placeholder, so no admin credential is required.
         auth_template=MCPAuthTemplate(
-            headers={"Authorization": "Bearer {api_key}"}, required_fields=[]
+            headers={"Authorization": "Bearer static-token"}, required_fields=[]
         ),
         existing_server_id=server_id,
         is_public=public,
