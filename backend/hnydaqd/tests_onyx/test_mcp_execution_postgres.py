@@ -138,7 +138,7 @@ def _construct(
 ) -> tuple[dict[int, list[Any]], MagicMock]:
     """Build tools the way a chat turn does. Returns the tools and the resolver spy."""
     access = (
-        patch(f"{MODULE}.user_can_execute_mcp_server", return_value=True)
+        patch(f"{MODULE}.user_can_execute_mcp_server", return_value=True, create=True)
         if check_access
         else contextlib.nullcontext()
     )
@@ -416,7 +416,7 @@ def _sandbox(server: MCPServer, member: User) -> Iterator[MagicMock]:
         patch(f"{SANDBOX}.get_mcp_server_by_id", return_value=server),
         patch(f"{SANDBOX}.fetch_user_by_id", return_value=member),
         patch(f"{SANDBOX}.get_mcp_server_user_preferences", return_value={}),
-        patch(f"{SANDBOX}.user_can_execute_mcp_server", return_value=True),
+        patch(f"{SANDBOX}.user_can_execute_mcp_server", return_value=True, create=True),
         patch(
             f"{SANDBOX}.resolve_mcp_credentials", return_value=_credentials()
         ) as resolve,
