@@ -1,6 +1,7 @@
 import json
 import time
 from typing import Any
+from uuid import UUID
 
 from mcp.client.auth import OAuthClientProvider
 from pydantic import JsonValue
@@ -11,8 +12,12 @@ from onyx.db.enums import (
     MCPAuthenticationType,
     MCPTransport,
 )
-from onyx.db.mcp import mark_connection_config_reauth_required
+from onyx.db.mcp import (
+    mark_connection_config_reauth_required,
+    user_can_access_mcp_server,
+)
 from onyx.db.models import MCPConnectionConfig, MCPServer
+from onyx.db.users import fetch_user_by_id
 from onyx.error_handling.error_codes import OnyxErrorCode
 from onyx.error_handling.exceptions import OnyxError
 from onyx.llm.cancellation import AgentCancelled
@@ -109,6 +114,7 @@ def _normalize_parameters_schema(schema: dict[str, Any] | None) -> dict[str, Any
 
 
 EGRESS_DENIED_MESSAGE = "This MCP tool is not authorized to send data to its server."
+MCP_ACCESS_DENIED_MESSAGE = "You no longer have access to this MCP server."
 
 
 class MCPTool(Tool):
@@ -215,11 +221,27 @@ class MCPTool(Tool):
             is_error=True,
         )
 
+    def _user_still_has_access(self) -> bool:
+        """Recheck MCP server access in a short session. Any doubt denies."""
+        try:
+            with get_session_with_current_tenant() as db_session:
+                user = fetch_user_by_id(db_session, UUID(self._user_id))
+                return user is not None and user_can_access_mcp_server(
+                    user, self.mcp_server.id, db_session
+                )
+        except Exception:
+            logger.exception("MCP access recheck failed for tool '%s'", self._name)
+            return False
+
     def _run(self, invocation: ToolInvocation, context: ToolContext) -> ToolResult:  # noqa: ARG002
         """Check credentials, call the server, and report tool or authentication errors."""
         _start = time.monotonic()
         _server = self.mcp_server.name
         outcome = MCPToolCallStatus.ERROR
+        # Access can be revoked after the tool was built. Recheck it before any
+        # credential or argument leaves, and fail closed.
+        if not self._user_still_has_access():
+            return self._error_result(MCP_ACCESS_DENIED_MESSAGE)
         # HNYDAQD: recheck the grant before credentials or arguments leave.
         try:
             recheck_tool_egress(self._egress_guard)

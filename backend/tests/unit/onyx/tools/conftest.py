@@ -1,3 +1,6 @@
-"""Registers the test-only egress double for tool tests. The double decides no policy."""
+"""Registers test-only doubles for tool tests. They decide no policy."""
 
-from tests.unit.onyx.tools.egress_double import tool_egress  # noqa: F401
+from tests.unit.onyx.tools.egress_double import (  # noqa: F401
+    mcp_access_allowed,
+    tool_egress,
+)

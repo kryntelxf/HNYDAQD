@@ -72,3 +72,16 @@ def tool_egress() -> Iterator[EgressDouble]:
             )
         )
         yield double
+
+
+@pytest.fixture(autouse=True)
+def mcp_access_allowed() -> Iterator[None]:
+    """Test-only: the MCP access lookup needs PostgreSQL. These unit tests check tool
+    results and reauth marking, not access. PostgreSQL tests in backend/hnydaqd/tests_onyx
+    prove revoked access is denied.
+    """
+    with patch(
+        "onyx.tools.tool_implementations.mcp.mcp_tool.MCPTool._user_still_has_access",
+        return_value=True,
+    ):
+        yield
