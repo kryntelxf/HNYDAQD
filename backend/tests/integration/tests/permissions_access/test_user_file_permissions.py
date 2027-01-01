@@ -16,11 +16,11 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from onyx.configs.constants import FileOrigin
+from onyx.configs.constants import FileOrigin, MessageType
 from onyx.connectors.models import InputType
 from onyx.db.engine.sql_engine import get_session_with_current_tenant
 from onyx.db.enums import AccessType, ChatSessionSharedStatus
-from onyx.db.models import ChatSession, Document, ToolCall
+from onyx.db.models import ChatMessage, ChatSession, Document, ToolCall
 from onyx.file_store.file_store import get_default_file_store
 from onyx.file_store.models import FileDescriptor
 from onyx.file_store.utils import chat_image_gen_metadata
@@ -298,12 +298,27 @@ class ImageGenSetup(NamedTuple):
     file_id: str
 
 
-def _seed_image_gen_tool_call(chat_session_id: UUID, stamp_session: bool = True) -> str:
+def _seed_image_gen_tool_call(chat_session_id: UUID, *, stamp: bool = True) -> str:
     """Persist a fake image to the file store and link it via a ToolCall row,
     mirroring what `ImageGenerationTool` produces at runtime.
 
-    `stamp_session=False` reproduces a row written before generated files were
-    stamped with their owning session."""
+    A stamped file cites a RELEASED response message in the same session (G1).
+    `stamp=False` reproduces a row written before generated files were stamped;
+    it has no provenance and is denied to everyone (B5, G1)."""
+    response_message_id: int | None = None
+    if stamp:
+        with get_session_with_current_tenant() as db_session:
+            response = ChatMessage(
+                chat_session_id=chat_session_id,
+                message="here is your image",
+                token_count=1,
+                message_type=MessageType.ASSISTANT,
+                release_status="RELEASED",
+            )
+            db_session.add(response)
+            db_session.commit()
+            response_message_id = response.id
+
     file_store = get_default_file_store()
     file_id = file_store.save_file(
         content=io.BytesIO(_IMAGE_GEN_PNG_BYTES),
@@ -311,7 +326,9 @@ def _seed_image_gen_tool_call(chat_session_id: UUID, stamp_session: bool = True)
         file_origin=FileOrigin.CHAT_IMAGE_GEN,
         file_type="image/png",
         file_metadata=(
-            chat_image_gen_metadata(chat_session_id) if stamp_session else None
+            chat_image_gen_metadata(chat_session_id, response_message_id)
+            if stamp
+            else None
         ),
     )
 
@@ -420,24 +437,24 @@ def test_non_owner_can_download_image_gen_file_in_public_session(
     assert response.content == _IMAGE_GEN_PNG_BYTES
 
 
-def test_legacy_unstamped_image_gen_file_stays_readable(
+def test_unstamped_image_gen_file_is_denied_to_every_user(
     image_gen_setup: ImageGenSetup,
 ) -> None:
-    """A generated file saved before session stamping carries no session id, so
-    access cannot be scoped. It keeps the prior behaviour, readable by any
-    authenticated user, rather than breaking previously rendered images."""
+    """A generated file saved before stamping has no session or response message,
+    so it has no provenance. B5 closed it to every user, the owner included (G1)."""
     legacy_file_id = _seed_image_gen_tool_call(
-        UUID(str(image_gen_setup.chat_session.id)), stamp_session=False
+        UUID(str(image_gen_setup.chat_session.id)), stamp=False
     )
-    response = client.get(
-        f"{API_SERVER_URL}/chat/file/{legacy_file_id}",
-        headers=image_gen_setup.intruder.headers,
-    )
-    assert response.status_code == 200, (
-        f"Legacy unstamped file should stay readable, got "
-        f"{response.status_code}: {response.text}"
-    )
-    assert response.content == _IMAGE_GEN_PNG_BYTES
+    for headers in (image_gen_setup.owner.headers, image_gen_setup.intruder.headers):
+        response = client.get(
+            f"{API_SERVER_URL}/chat/file/{legacy_file_id}",
+            headers=headers,
+        )
+        assert response.status_code in (403, 404), (
+            f"Unstamped file must be denied, got {response.status_code}: "
+            f"{response.text}"
+        )
+        assert response.content != _IMAGE_GEN_PNG_BYTES
 
 
 _CONNECTOR_FILE_BYTES = b"connector-ingested document contents"

@@ -63,8 +63,6 @@ logger = setup_logger()
 CANCELLATION_POLL_INTERVAL = 5.0
 
 
-
-
 class ImageGenerationTool(Tool):
     NAME = "generate_image"
     DESCRIPTION = "Generate an image based on a prompt. Do not use unless the user specifically requests an image."
@@ -258,7 +256,7 @@ class ImageGenerationTool(Tool):
 
         return reference_images
 
-    def _run(self, invocation: ToolInvocation, context: ToolContext) -> ToolResult:  # noqa: ARG002
+    def _run(self, invocation: ToolInvocation, context: ToolContext) -> ToolResult:
         # HNYDAQD: recheck the grant before credentials or payload leave.
         try:
             recheck_tool_egress(self._egress_guard)
@@ -316,6 +314,7 @@ class ImageGenerationTool(Tool):
             urls=[],
             base64_files=[img.image_data for img in image_generation_responses],
             chat_session_id=self._chat_session_id,
+            response_message_id=context.response_message_id,
         )
         generated_images_metadata = [
             GeneratedImage(

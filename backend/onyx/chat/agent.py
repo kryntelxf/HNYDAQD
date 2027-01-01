@@ -125,9 +125,12 @@ class ChatAgent(Agent, RestorableFeature):
         can_spawn: bool = True,
         on_drained: Callable[[], None] | None = None,
         egress_context: EgressContext | None = None,
+        response_message_id: int | None = None,
     ) -> None:
         """`on_drained`: see Agent; a root agent's runs end per-run tool state
-        there (subagents share the root's tools and pass none)."""
+        there (subagents share the root's tools and pass none).
+        `response_message_id`: the assistant message this agent answers (G1)."""
+        self.response_message_id = response_message_id
         # The fixed system block for the agent's role: a subagent, or a root
         # that can start agents.
         self.agent_instructions = (
@@ -332,6 +335,7 @@ class ChatAgent(Agent, RestorableFeature):
             chat_files=list(self.chat_files),
             url_snippet_map=extract_url_snippet_map(self.gathered_documents),
             inject_memories_in_prompt=self.inject_memories,
+            response_message_id=self.response_message_id,
         )
 
     def _prepare_step(self, state: StepInput) -> PreparedStep:
@@ -525,6 +529,7 @@ def build_chat_agent(
     is_subagent: bool = False,
     depth: int = 0,
     on_drained: Callable[[], None] | None = None,
+    response_message_id: int | None = None,
 ) -> ChatAgent:
     """Build a chat conversation independently of the current root's feature.
 
@@ -545,6 +550,7 @@ def build_chat_agent(
     )
     return ChatAgent(
         egress_context=egress_context,
+        response_message_id=response_message_id,
         create_subagent=chat_subagent_factory(
             setup=setup,
             llm=llm,
