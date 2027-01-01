@@ -43,6 +43,10 @@ pytestmark = pytest.mark.usefixtures("same_session", "tenant")
 EXECUTION_DENIED = "You do not have execution access to this MCP server."
 
 
+class _OutboundReached(Exception):
+    """Raised by the outbound spy when a request reaches the outbound check."""
+
+
 @pytest.fixture(autouse=True)
 def _mit_build() -> Iterator[None]:
     """Run every test as the MIT build, where EE code and license are absent."""
@@ -58,7 +62,11 @@ def test_save_credentials_denied_before_persist_or_probe(
     _grants(db, url)
     server = _persisted_server(db, url, public=False)
     user = _restricted_principal(db, server, case)
-    request = MCPUserCredentialsRequest.model_construct(server_id=server.id)
+    request = MCPUserCredentialsRequest.model_construct(
+        server_id=server.id,
+        credentials={"api_key": "synthetic-key"},
+        transport="STREAMABLE_HTTP",
+    )
 
     with (
         patch.object(api, "upsert_user_connection_config") as upsert,
@@ -79,12 +87,18 @@ def test_oauth_connect_denied_before_outbound(db: Session, case: str) -> None:
     url = new_endpoint()
     _grants(db, url)
     server = _persisted_server(db, url, public=False)
+    server.auth_type = MCPAuthenticationType.OAUTH
+    db.commit()
     user = _restricted_principal(db, server, case)
     request = MCPUserOAuthConnectRequest.model_construct(server_id=server.id)
 
+    # The spy stops the flow at the outbound check, so a baseline build cannot
+    # continue into discovery or a provider call.
     with (
-        patch.object(api, "require_mcp_outbound") as outbound,
-        pytest.raises(OnyxError) as error,
+        patch.object(
+            api, "require_mcp_outbound", side_effect=_OutboundReached()
+        ) as outbound,
+        pytest.raises((OnyxError, _OutboundReached)) as error,
     ):
         asyncio.run(
             api._connect_oauth(  # noqa: SLF001
@@ -92,10 +106,11 @@ def test_oauth_connect_denied_before_outbound(db: Session, case: str) -> None:
             )
         )
 
+    outbound.assert_not_called()
+    assert isinstance(error.value, OnyxError)
     assert error.value.error_code is OnyxErrorCode.UNAUTHORIZED
     # Visibility denials share the error code, so pin the gate's own message.
     assert error.value.detail == EXECUTION_DENIED
-    outbound.assert_not_called()
 
 
 @pytest.mark.parametrize("case", PRINCIPALS)
