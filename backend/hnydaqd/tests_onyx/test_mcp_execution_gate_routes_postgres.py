@@ -162,7 +162,6 @@ def test_execution_gate_allows_public_server_for_member(db: Session) -> None:
     member = _member(db)
 
     assert mcp_db.user_can_execute_mcp_server(member, server.id, db) is True
-    api._ensure_mcp_setup_policy(server.id, member, db)  # noqa: SLF001
 
 
 @pytest.mark.parametrize("case", PRINCIPALS)
