@@ -15,7 +15,6 @@ from uuid import uuid4
 
 import pytest
 from mcp.types import CallToolResult, TextContent
-from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
 from hnydaqd.policy.connector_trust import DestinationPurpose
@@ -338,28 +337,20 @@ def _share(db: Session, server: MCPServer, user: User) -> None:
     db.commit()
 
 
-def _unshare(db: Session, server: MCPServer, user: User) -> None:
-    db.execute(
-        delete(MCPServer__User).where(
-            MCPServer__User.mcp_server_id == server.id,
-            MCPServer__User.user_id == user.id,
-        )
-    )
-    db.commit()
-
-
 def test_revoked_access_stops_an_installed_tool(db: Session) -> None:
+    """MIT revocation regression on a public server, so no private-server denial
+    can satisfy it. The destination grant is revoked and committed after install."""
     manager = user_with(db, "mcp-manager", [Permission.HNYDAQD_DESTINATION_AUTH_MANAGE])
     member = _member(db)
     url = new_endpoint()
     grant(db, manager, "mcp", url)
     grant_credential(db, manager, url)
-    server = _persisted_server(db, url, public=False)
-    _share(db, server, member)
-    tools, resolve = _construct(db, server, member)
+    server = _persisted_server(db, url, public=True)
+    tools, resolve = _construct(db, server, member, check_access=False)
     tool = tools[1][0]
+    resolve.assert_called_once()
 
-    # Control: while access holds, the call reaches the server.
+    # Control: while the grant holds, the installed tool reaches the server.
     with patch(
         CALL,
         return_value=CallToolResult(content=[TextContent(type="text", text="ok")]),
@@ -367,7 +358,7 @@ def test_revoked_access_stops_an_installed_tool(db: Session) -> None:
         assert _run(tool).is_error is False
     call.assert_called_once()
 
-    _unshare(db, server, member)
+    revoke(db, manager, "mcp", url)
 
     with patch(CALL) as call:
         result = _run(tool)
@@ -378,7 +369,12 @@ def test_revoked_access_stops_an_installed_tool(db: Session) -> None:
 
 
 def test_custom_agent_builds_no_tool_without_access(db: Session) -> None:
-    """Custom agents face the same access check at build time as the default agent."""
+    """Custom agents face the same access check at build time as the default agent.
+
+    Valid in MIT and EE: a private server without a share builds no tool. The
+    positive control (a shared private server builds a tool) needs EE and lives
+    in test_ee_custom_agent_builds_tool_with_access.
+    """
     manager = user_with(db, "mcp-manager", [Permission.HNYDAQD_DESTINATION_AUTH_MANAGE])
     member = _member(db)
     url = new_endpoint()
@@ -390,8 +386,22 @@ def test_custom_agent_builds_no_tool_without_access(db: Session) -> None:
     assert _mcp_tools(tools) == []
     resolve.assert_not_called()
 
-    # Control: the same custom agent gets the tool once access is granted.
+
+@pytest.mark.ee_only
+def test_ee_custom_agent_builds_tool_with_access(db: Session) -> None:
+    """EE control: a shared private server builds a tool for a custom agent.
+
+    MIT denies private execution to every principal, so this needs a real EE
+    build. It is deselected in MIT and reported as not verified, not as passing.
+    """
+    manager = user_with(db, "mcp-manager", [Permission.HNYDAQD_DESTINATION_AUTH_MANAGE])
+    member = _member(db)
+    url = new_endpoint()
+    grant(db, manager, "mcp", url)
+    grant_credential(db, manager, url)
+    server = _persisted_server(db, url, public=False)
     _share(db, server, member)
+
     tools, _ = _construct(db, server, member, check_access=False, persona_id=1)
     assert _mcp_tools(tools) != []
 
