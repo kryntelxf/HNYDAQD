@@ -410,13 +410,25 @@ def test_ee_custom_agent_builds_tool_with_access(db: Session) -> None:
 
 
 @contextlib.contextmanager
-def _sandbox(server: MCPServer, member: User) -> Iterator[MagicMock]:
-    """Yield the credential spy while the real resolver runs against the test session."""
+def _sandbox(
+    server: MCPServer, member: User, *, real_access: bool = False
+) -> Iterator[MagicMock]:
+    """Yield the credential spy while the real resolver runs against the test session.
+
+    ``real_access`` leaves the access check unpatched, so it reads the stored row.
+    """
+    access = (
+        contextlib.nullcontext()
+        if real_access
+        else patch(
+            f"{SANDBOX}.user_can_execute_mcp_server", return_value=True, create=True
+        )
+    )
     with (
         patch(f"{SANDBOX}.get_mcp_server_by_id", return_value=server),
         patch(f"{SANDBOX}.fetch_user_by_id", return_value=member),
         patch(f"{SANDBOX}.get_mcp_server_user_preferences", return_value={}),
-        patch(f"{SANDBOX}.user_can_execute_mcp_server", return_value=True, create=True),
+        access,
         patch(
             f"{SANDBOX}.resolve_mcp_credentials", return_value=_credentials()
         ) as resolve,
@@ -481,9 +493,9 @@ def test_sandbox_resolves_with_active_grant(db: Session, tenant: str) -> None:
     url = new_endpoint()
     grant(db, manager, "mcp", url)
     grant_credential(db, manager, url)
-    server = _server(url)
+    server = _persisted_server(db, url, public=True)
 
-    with _sandbox(server, member) as resolve:
+    with _sandbox(server, member, real_access=True) as resolve:
         headers = _resolve_headers(server, member, tenant)
 
     resolve.assert_called_once()
