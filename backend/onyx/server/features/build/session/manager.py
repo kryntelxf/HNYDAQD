@@ -21,6 +21,7 @@ from typing import Any
 from uuid import UUID
 
 import httpx
+from hnydaqd.policy.preview_access import PreviewPurpose, PreviewRequest, decide_preview
 from sqlalchemy.orm import Session as DBSession
 
 from onyx.cache.factory import get_cache_backend
@@ -71,6 +72,8 @@ from onyx.server.features.build.interactive_turns.state import (
 )
 from onyx.server.features.build.sandbox.artifact_paths import (
     ArtifactPathError,
+    PreviewAccessDenied,
+    is_derived_preview_path,
     normalize_servable_path,
 )
 from onyx.server.features.build.sandbox.factory import get_sandbox_manager
@@ -1513,6 +1516,9 @@ class SessionManager:
             relative = normalize_servable_path(path)
         except ArtifactPathError:
             return None
+        # Derived preview caches need PREVIEW authorization, not artifact access.
+        if is_derived_preview_path(relative):
+            return None
 
         # Extract filename from path
         filename = Path(relative).name
@@ -1576,6 +1582,35 @@ class SessionManager:
         docx_filename = filename.rsplit(".", 1)[0] + ".docx"
         return (docx_bytes, docx_filename)
 
+    def _require_preview_grant(
+        self,
+        session_id: UUID,
+        user_id: UUID,
+        relative: str,
+        purpose: PreviewPurpose,
+    ) -> None:
+        """Deny unless the PREVIEW gate allows. Runs before any converter or cache read.
+
+        No grant store exists yet, so the grant is always None and every call denies.
+        The content hash is not computed yet, so it is an empty placeholder. Both
+        gaps are tracked in plans/preview-governance.md.
+        """
+        decision = decide_preview(
+            PreviewRequest(
+                tenant_id=get_current_tenant_id(),
+                session_id=str(session_id),
+                artifact_path=relative,
+                content_sha256="",
+                purpose=purpose,
+                user_id=str(user_id),
+                now=datetime.now(timezone.utc),
+            ),
+            grant=None,
+            artifact_classification=None,
+        )
+        if not decision.allowed:
+            raise PreviewAccessDenied()
+
     def get_pptx_preview(
         self,
         session_id: UUID,
@@ -1611,6 +1646,8 @@ class SessionManager:
         if Path(relative).suffix.lower() not in {".ppt", ".pptx"}:
             raise ValueError("Only .ppt and .pptx files are supported for preview")
 
+        self._require_preview_grant(session_id, user_id, relative, PreviewPurpose.SLIDE)
+
         # Compute cache directory from path hash
         path_hash: str = hashlib.sha256(relative.encode()).hexdigest()[:12]
         cache_dir = f"outputs/.pptx-preview/{path_hash}"
@@ -1640,6 +1677,9 @@ class SessionManager:
         source: Path = Path(relative)
         if source.suffix.lower() not in {".pdf", ".ppt", ".pptx"}:
             raise ValueError("Only PDF and PowerPoint files support thumbnails")
+        self._require_preview_grant(
+            session_id, user_id, relative, PreviewPurpose.THUMBNAIL
+        )
         path_hash: str = hashlib.sha256(relative.encode()).hexdigest()[:12]
         pages, _ = self._sandbox_manager.generate_document_preview(
             sandbox_id=sandbox.id,

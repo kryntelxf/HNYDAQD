@@ -254,3 +254,27 @@ def parse_listing_output(output: str, path: str) -> list[ListingRecord]:
             raise RuntimeError("Listing guard returned malformed output")
         records.append(ListingRecord(name, kind, size, mtime, target))
     return records
+
+
+# Derived preview caches written by the converter. They hold rendered bytes of
+# source files, so they need PREVIEW authorization, not ordinary artifact access.
+DERIVED_PREVIEW_PREFIXES: tuple[str, ...] = (
+    "outputs/.pptx-preview/",
+    "outputs/.document-thumbnails/",
+)
+
+
+def is_derived_preview_path(relative: str) -> bool:
+    """True when ``relative`` names a derived preview cache entry."""
+    return relative.startswith(DERIVED_PREVIEW_PREFIXES)
+
+
+class PreviewAccessDenied(ValueError):
+    """Preview or thumbnail bytes need a grant. No grant store exists yet.
+
+    Subclasses ValueError with an "access denied" message, so the existing
+    route mappings return 403 without naming the reason.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("Access denied: preview is unavailable")
