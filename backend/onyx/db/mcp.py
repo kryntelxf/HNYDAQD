@@ -209,13 +209,11 @@ def get_mcp_servers_for_persona(
     return list(db_session.scalars(stmt).all())
 
 
-def _add_mcp_server_access_filter(
-    stmt: Select, user: User, *, admin_bypass: bool = True
-) -> Select:
+def _add_mcp_server_access_filter(stmt: Select, user: User) -> Select:
     """Servers the user may add to an agent (public / direct / group). Admins bypass.
     Default Chat also uses these grants; custom-agent attachments do not.
     """
-    if admin_bypass and has_global_permission(user, Permission.FULL_ADMIN_PANEL_ACCESS):
+    if has_global_permission(user, Permission.FULL_ADMIN_PANEL_ACCESS):
         return stmt
 
     stmt = stmt.distinct()
@@ -259,14 +257,13 @@ def user_can_access_mcp_server(user: User, server_id: int, db_session: Session) 
 def _add_mcp_server_execution_filter(stmt: Select, user: User) -> Select:
     """Servers whose tools, credentials, or connections the user may use now.
 
-    Admin bypass does not apply. In MIT a restricted server never qualifies,
-    because restriction is an EE feature. ``is_ee_version()`` is a code signal,
-    not a license check.
+    EE keeps the previous access rule, admin bypass included. MIT allows public
+    servers only, for every principal. ``is_ee_version()`` is a code signal, not
+    a license check, so expired-license behavior is not covered here.
     """
-    stmt = _add_mcp_server_access_filter(stmt, user, admin_bypass=False)
-    if not global_version.is_ee_version():
-        stmt = stmt.where(MCPServer.is_public == True)  # noqa: E712
-    return stmt
+    if global_version.is_ee_version():
+        return _add_mcp_server_access_filter(stmt, user)
+    return stmt.where(MCPServer.is_public == True)  # noqa: E712
 
 
 def user_can_execute_mcp_server(

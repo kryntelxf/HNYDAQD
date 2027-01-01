@@ -731,12 +731,40 @@ async def connect_user_oauth(
 
 def _ensure_mcp_execution(server_id: int, user: User, db: Session) -> None:
     """Execution gate for routes that connect to, use, or store credentials for a
-    server. Admin bypass does not apply here. See user_can_execute_mcp_server."""
+    server. See user_can_execute_mcp_server for the per-build rule."""
     if not user_can_execute_mcp_server(user, server_id, db):
         raise OnyxError(
             OnyxErrorCode.UNAUTHORIZED,
             "You do not have execution access to this MCP server.",
         )
+
+
+def _policy_blocked(
+    db_server: DbMCPServer, request_user: User | None, db: Session
+) -> bool:
+    """Whether policy stops this user from executing the server. Stored
+    credentials are reported as they are and never changed."""
+    if request_user is None:
+        return False
+    return not user_can_execute_mcp_server(request_user, db_server.id, db)
+
+
+def _redact_policy_blocked_server(server: MCPServer) -> MCPServer:
+    """Remove OAuth endpoints, auth setup, and credential fields from a server
+    the user may see but may not execute. Owner and admin keep server_url and
+    owner, which are inspection data."""
+    return server.model_copy(
+        update={
+            "oauth_authorization_endpoint": None,
+            "oauth_token_endpoint": None,
+            "oauth_scopes_override": None,
+            "oauth_additional_auth_params": None,
+            "oauth_setup_mode": None,
+            "auth_template": None,
+            "user_credentials": None,
+            "admin_credentials": None,
+        }
+    )
 
 
 async def _connect_oauth(
@@ -1464,6 +1492,7 @@ def _db_mcp_server_to_api_mcp_server(
         user_credentials=user_credentials,
         admin_credentials=admin_credentials,
         permissions=permissions or {},
+        policy_blocked=_policy_blocked(db_server, request_user, db),
     )
 
 
@@ -1612,9 +1641,13 @@ def get_craft_mcp_servers_for_user(
             db_server, db, request_user=user, user_configs=user_configs
         )
         server.default_chat_enabled = server.id in default_chat_server_ids
+        # Craft cannot use a policy-blocked server, whatever credentials are stored.
         server.craft_connected = (
-            server.connection_status == MCPConnectionStatus.CONNECTED
+            not server.policy_blocked
+            and server.connection_status == MCPConnectionStatus.CONNECTED
         )
+        if server.policy_blocked:
+            server = _redact_policy_blocked_server(server)
         mcp_servers.append(server)
     _stamp_user_preferences(mcp_servers, user, db)
     return MCPServersResponse(mcp_servers=mcp_servers)

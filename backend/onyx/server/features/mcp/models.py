@@ -855,6 +855,15 @@ class MCPServer(BaseModel):
             "None outside the Craft listing, the only one that computes it."
         ),
     )
+    # Additive. True when policy blocks this user from executing the server.
+    # connection_status still reports the stored credential state.
+    policy_blocked: bool = Field(
+        default=False,
+        description=(
+            "True when policy blocks this user from executing the server, even if "
+            "credentials are stored. Stored credentials are not changed."
+        ),
+    )
 
 
 class MCPServersResponse(BaseModel):

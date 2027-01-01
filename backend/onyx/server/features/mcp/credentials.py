@@ -29,7 +29,7 @@ from pydantic import BaseModel, ConfigDict, JsonValue, SkipValidation
 from sqlalchemy.orm import Session
 
 from onyx.db.enums import MCPAuthenticationPerformer, MCPAuthenticationType
-from onyx.db.mcp import get_user_connection_config, user_can_execute_mcp_server
+from onyx.db.mcp import get_user_connection_config
 from onyx.db.models import MCPConnectionConfig, MCPServer, User
 from onyx.oauth.authorization_attempt import canonical_json_fingerprint
 from onyx.server.features.mcp.client_metadata import is_mcp_oauth_cimd_client_id
@@ -385,9 +385,6 @@ def user_connection_status(
     user_configs: Mapping[int, MCPConnectionConfig] | None = None,
 ) -> MCPConnectionStatus:
     """Resolve the user's local connection state without probing the server."""
-    # HNYDAQD: status reads stored credentials. Check execution access first.
-    if not user_can_execute_mcp_server(user, mcp_server.id, db_session):
-        return MCPConnectionStatus.NOT_CONNECTED
     try:
         credentials = resolve_mcp_credentials(
             mcp_server, user, db_session, user_configs=user_configs
