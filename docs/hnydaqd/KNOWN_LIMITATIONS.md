@@ -358,7 +358,7 @@ and the trust-mutation lock protocol. This is not a claim about the whole produc
   - Loading EE code does not unlock paid features. Features are gated on the license
     (`set_is_ee_if_available`). Behavior under a lapsed license is not verified.
   - Policy is not decided. A fail-closed guard is proposed: in MIT, a restricted server
-    grants nothing to non-admin users. Probe run `0470381` (branch `hnydaqd/tmp-downgrade-probe`)
+    grants nothing to non-admin users. Probe run `53074148601` (commit `0470381`, branch `hnydaqd/tmp-downgrade-probe`)
     pins that target. It is expected to fail on the current code. No guard is on the sprint branch.
 - Regression tests in `test_mcp_execution_postgres.py`: `test_revoked_access_stops_an_installed_tool`
   and `test_custom_agent_builds_no_tool_without_access`. They run in the HNYDAQD Onyx
