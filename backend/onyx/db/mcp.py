@@ -302,18 +302,27 @@ def affected_user_ids_for_mcp_server(
 
 
 def make_mcp_server_private(
-    server_id: int,  # noqa: ARG001
+    server_id: int,
     user_ids: list[UUID] | None,
     group_ids: list[int] | None,
-    db_session: Session,  # noqa: ARG001
+    db_session: Session,
 ) -> None:
-    """MIT no-op stub. The EE override reconciles the user/group access rows.
-    Raises if restriction is requested, mirroring `make_doc_set_private`."""
+    """MIT stub for the EE access reconcile. Raises if restriction is requested,
+    mirroring `make_doc_set_private`. Making a server public drops its grant rows,
+    as the EE override does. Rows left behind would return on a later restriction."""
     # May cause error if someone switches down to MIT from EE
     if user_ids or group_ids:
         raise NotImplementedError(
             "Onyx MIT does not support restricting MCP servers to users/groups"
         )
+    db_session.execute(
+        delete(MCPServer__User).where(MCPServer__User.mcp_server_id == server_id)
+    )
+    db_session.execute(
+        delete(MCPServer__UserGroup).where(
+            MCPServer__UserGroup.mcp_server_id == server_id
+        )
+    )
 
 
 def create_mcp_server__no_commit(
