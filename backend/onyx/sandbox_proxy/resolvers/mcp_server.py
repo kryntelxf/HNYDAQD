@@ -27,7 +27,7 @@ from onyx.db.mcp import (
     get_craft_enabled_mcp_servers,
     get_mcp_server_by_id,
     get_mcp_server_user_preferences,
-    user_can_access_mcp_server,
+    user_can_execute_mcp_server,
 )
 from onyx.db.models import MCPServer
 from onyx.db.users import fetch_user_by_id
@@ -224,7 +224,7 @@ class MCPServerResolver(CredentialResolver):
                 raise CredentialUnavailableError(
                     f"user {short_log_id(user_id)} disabled MCP server {server.id} in Craft"
                 )
-            if not user_can_access_mcp_server(user, server.id, db):
+            if not user_can_execute_mcp_server(user, server.id, db):
                 # Not shared with this user — never inject admin creds for them.
                 raise CredentialUnavailableError(
                     f"user {short_log_id(user_id)} lacks access to MCP server "

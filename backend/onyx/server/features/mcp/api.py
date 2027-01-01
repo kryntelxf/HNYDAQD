@@ -73,6 +73,7 @@ from onyx.db.mcp import (
     upsert_user_connection_config,
     user_can_access_mcp_server,
     user_can_configure_mcp_credentials,
+    user_can_execute_mcp_server,
 )
 from onyx.db.models import MCPConnectionConfig, Tool, User
 from onyx.db.models import MCPServer as DbMCPServer
@@ -728,6 +729,16 @@ async def connect_user_oauth(
     return await _connect_oauth(request, db, is_admin=False, user=user)
 
 
+def _ensure_mcp_execution(server_id: int, user: User, db: Session) -> None:
+    """Execution gate for routes that connect to, use, or store credentials for a
+    server. Admin bypass does not apply here. See user_can_execute_mcp_server."""
+    if not user_can_execute_mcp_server(user, server_id, db):
+        raise OnyxError(
+            OnyxErrorCode.UNAUTHORIZED,
+            "You do not have execution access to this MCP server.",
+        )
+
+
 async def _connect_oauth(
     request: MCPUserOAuthConnectRequest,
     db: Session,
@@ -751,6 +762,7 @@ async def _connect_oauth(
             OnyxErrorCode.UNAUTHORIZED,
             "You do not have access to this MCP server.",
         )
+    _ensure_mcp_execution(server_id, user, db)
     require_mcp_outbound(
         db, server_url=mcp_server.server_url, tool_label=mcp_server.name
     )
@@ -1030,6 +1042,7 @@ async def process_oauth_callback(
     except ValueError as error:
         raise OnyxError(OnyxErrorCode.NOT_FOUND, "MCP server not found") from error
 
+    _ensure_mcp_execution(mcp_server.id, user, db_session)
     if not user_can_configure_mcp_credentials(user, mcp_server, db_session):
         raise OnyxError(
             OnyxErrorCode.UNAUTHORIZED,
@@ -1107,6 +1120,7 @@ def save_user_credentials(
     except ValueError:
         raise OnyxError(OnyxErrorCode.NOT_FOUND, "MCP server not found")
 
+    _ensure_mcp_execution(mcp_server.id, user, db_session)
     if not user_can_configure_mcp_credentials(user, mcp_server, db_session):
         raise OnyxError(OnyxErrorCode.NOT_FOUND, "MCP server not found")
     # HNYDAQD: validation below sends the credentials. Check the grant first.
@@ -1831,6 +1845,8 @@ def _discover_mcp_server_tools(
             OnyxErrorCode.UNAUTHORIZED,
             "You do not have access to this MCP server.",
         )
+
+    _ensure_mcp_execution(server_id, user, db)
 
     # HNYDAQD: check the destination grant before credentials are resolved.
     require_mcp_outbound(
@@ -3018,6 +3034,9 @@ def _assert_mcp_setup_current(
 
 
 def _validate_mcp_setup(request: MCPSetupRequest, user: User, db: Session) -> None:
+    # An existing server is reached by setup, OAuth start, and OAuth completion.
+    if request.existing_server_id is not None:
+        _ensure_mcp_execution(request.existing_server_id, user, db)
     # HNYDAQD: setup, OAuth start, and OAuth completion all reach the server next.
     require_mcp_outbound(db, server_url=request.server_url, tool_label="mcp_setup")
     if carries_credentials(request.auth_type):

@@ -22,7 +22,7 @@ from onyx.db.image_generation import get_default_image_generation_config
 from onyx.db.mcp import (
     get_mcp_server_by_id,
     get_mcp_server_user_preferences,
-    user_can_access_mcp_server,
+    user_can_execute_mcp_server,
 )
 from onyx.db.models import User
 from onyx.db.oauth_config import get_oauth_config
@@ -628,7 +628,7 @@ def _construct_tools_impl(
 
             # Every persona, custom agents included, needs access to the server.
             # Execution rechecks it again before credentials are used.
-            if not user_can_access_mcp_server(user, mcp_server.id, db_session):
+            if not user_can_execute_mcp_server(user, mcp_server.id, db_session):
                 continue
 
             # HNYDAQD: MCP servers talk to third parties. Check the granted destination.

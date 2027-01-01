@@ -45,7 +45,7 @@ def resolve_craft_mcp_servers(
     Query count is flat in the number of servers: this runs per user in the
     admin restamp fan-out (``refresh_mcp_config_hashes_for_users``), which for a
     public server covers every user with a running sandbox."""
-    accessible = get_craft_enabled_mcp_servers(db_session, user)
+    accessible = get_craft_enabled_mcp_servers(db_session, user, for_execution=True)
     user_configs = get_user_connection_configs(
         [s.id for s in accessible], user.email, db_session
     )

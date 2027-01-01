@@ -14,7 +14,7 @@ from onyx.db.enums import (
 )
 from onyx.db.mcp import (
     mark_connection_config_reauth_required,
-    user_can_access_mcp_server,
+    user_can_execute_mcp_server,
 )
 from onyx.db.models import MCPConnectionConfig, MCPServer
 from onyx.db.users import fetch_user_by_id
@@ -226,7 +226,7 @@ class MCPTool(Tool):
         try:
             with get_session_with_current_tenant() as db_session:
                 user = fetch_user_by_id(db_session, UUID(self._user_id))
-                return user is not None and user_can_access_mcp_server(
+                return user is not None and user_can_execute_mcp_server(
                     user, self.mcp_server.id, db_session
                 )
         except Exception:

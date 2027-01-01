@@ -35,6 +35,7 @@ from onyx.db.models import (
 from onyx.db.tools import can_manage_mcp_server
 from onyx.server.features.mcp.models import MCPConnectionData
 from onyx.utils.logger import setup_logger
+from onyx.utils.variable_functionality import global_version
 
 logger = setup_logger()
 
@@ -143,10 +144,12 @@ def get_craft_enabled_mcp_servers(
     *,
     include_personal_disabled: bool = False,
     server_ids: set[int] | None = None,
+    for_execution: bool = False,
 ) -> list[MCPServer]:
     """MCP servers an admin has made available to the Craft agent, filtered to
     those ``user`` may use (public / shared / owned). ``None`` skips the access
     filter — only for host matching before a user is known (proxy claim path).
+    ``for_execution`` applies the execution filter, which is stricter.
 
     Eager-loads ``admin_connection_config`` so credential resolution across the
     returned set doesn't lazy-load one row per admin-managed server."""
@@ -156,7 +159,11 @@ def get_craft_enabled_mcp_servers(
         .options(selectinload(MCPServer.admin_connection_config))
     )
     if user is not None:
-        stmt = _add_mcp_server_access_filter(stmt, user)
+        stmt = (
+            _add_mcp_server_execution_filter(stmt, user)
+            if for_execution
+            else _add_mcp_server_access_filter(stmt, user)
+        )
         if not include_personal_disabled:
             stmt = stmt.where(
                 ~select(MCPServerUserPreference.mcp_server_id)
@@ -202,11 +209,13 @@ def get_mcp_servers_for_persona(
     return list(db_session.scalars(stmt).all())
 
 
-def _add_mcp_server_access_filter(stmt: Select, user: User) -> Select:
+def _add_mcp_server_access_filter(
+    stmt: Select, user: User, *, admin_bypass: bool = True
+) -> Select:
     """Servers the user may add to an agent (public / direct / group). Admins bypass.
     Default Chat also uses these grants; custom-agent attachments do not.
     """
-    if has_global_permission(user, Permission.FULL_ADMIN_PANEL_ACCESS):
+    if admin_bypass and has_global_permission(user, Permission.FULL_ADMIN_PANEL_ACCESS):
         return stmt
 
     stmt = stmt.distinct()
@@ -242,6 +251,30 @@ def get_mcp_servers_accessible_to_user(
 def user_can_access_mcp_server(user: User, server_id: int, db_session: Session) -> bool:
     """Whether the user may add this server's tools to an agent."""
     stmt = _add_mcp_server_access_filter(
+        select(MCPServer.id).where(MCPServer.id == server_id), user
+    )
+    return db_session.scalar(stmt) is not None
+
+
+def _add_mcp_server_execution_filter(stmt: Select, user: User) -> Select:
+    """Servers whose tools, credentials, or connections the user may use now.
+
+    Admin bypass does not apply. In MIT a restricted server never qualifies,
+    because restriction is an EE feature. ``is_ee_version()`` is a code signal,
+    not a license check.
+    """
+    stmt = _add_mcp_server_access_filter(stmt, user, admin_bypass=False)
+    if not global_version.is_ee_version():
+        stmt = stmt.where(MCPServer.is_public == True)  # noqa: E712
+    return stmt
+
+
+def user_can_execute_mcp_server(
+    user: User, server_id: int, db_session: Session
+) -> bool:
+    """Whether the user may execute this server, resolve its credentials, or
+    connect to it. Visibility and administration use the access filter."""
+    stmt = _add_mcp_server_execution_filter(
         select(MCPServer.id).where(MCPServer.id == server_id), user
     )
     return db_session.scalar(stmt) is not None

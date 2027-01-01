@@ -45,6 +45,7 @@ def server() -> Generator[MCPServer, None, None]:
     with (
         patch.object(api, "get_mcp_server_by_id", return_value=server),
         patch.object(mcp_db, "user_can_access_mcp_server", return_value=True),
+        patch.object(api, "user_can_execute_mcp_server", return_value=True),
         patch.object(mcp_db, "can_manage_mcp_server", return_value=False),
         patch.object(api, "_hot_reload_craft_sessions"),
         patch.object(api, "resolve_mcp_credentials") as resolve,
@@ -183,6 +184,7 @@ def test_hidden_server_cannot_change_credentials(
 ) -> None:
     with (
         patch.object(mcp_db, "user_can_access_mcp_server", return_value=False),
+        patch.object(api, "user_can_execute_mcp_server", return_value=True),
         patch.object(api, "get_mcp_auth_template", return_value=None),
         patch.object(
             api, "test_mcp_server_credentials", return_value=(True, "OK")
