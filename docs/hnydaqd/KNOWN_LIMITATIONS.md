@@ -331,12 +331,35 @@ and the trust-mutation lock protocol. This is not a claim about the whole produc
   grant tables through `hnydaqd_external_tool_blocked`. The sandbox credential path uses
   the destination grants and then `user_can_access_mcp_server`. Rows can only widen
   credential use inside the sandbox path. They cannot open an egress destination.
-- MCP access is checked at three points. Each tool build checks it for every persona,
-  custom agents included. Each execution rechecks it in a short session before any
-  credential or argument leaves (`MCPTool._run`). The sandbox resolver checks it on each
-  credential resolve. A revoked user therefore loses an installed MCP tool at its next
-  call. Attaching a tool to an agent still checks access once, in `persona.py`, and
-  that check no longer keeps a revoked tool alive.
+- MCP access checks. Each tool build checks access for every persona, custom agents
+  included. Each execution checks access again in a short session (`MCPTool._run`).
+  The sandbox resolver checks access on each credential resolve. Attaching a tool to an
+  agent checks access once (`persona.py`). Existing attachments are not rechecked there.
+- Revocation guarantee for an MCP tool call, in the order the code runs:
+  1. Access read, `MCPTool._user_still_has_access`. This is the linearization point for
+     access. A revocation committed before this read denies the call.
+  2. Destination grant read, `recheck_tool_egress`.
+  3. SSE OAuth refresh, when it applies. This is a network call.
+  4. Credential grant read, `recheck_credential_egress`.
+  5. `call_mcp_tool`. Its first send to the server is `initialize`.
+  Each check uses its own short session, closed before the next step. No database
+  transaction is held across a network call.
+- Residual race: a revocation committed after step 1 does not stop a call that already
+  passed the check. This includes a revocation committed after step 4 and before step 5.
+  Revocation does not cancel a request that has already left. The claim is limited to
+  calls that start their access read after the revocation commits.
+- Downgrade from EE to MIT. Verified in code:
+  - `_add_mcp_server_access_filter` grants access through public, a direct row, group
+    membership, the owner email, or the admin bypass. Persisted rows keep granting access
+    in MIT. Visibility, attachment, the sandbox resolver, and tool calls use the same check.
+  - In MIT, `_apply_mcp_server_access` rejects any change that keeps a server private
+    (`EE_REQUIRED`). An admin cannot narrow a restricted server in MIT. The options are to
+    make it public (access widens to all users) or to delete it (owner or admin, `MANAGE_ACTIONS`).
+  - Loading EE code does not unlock paid features. Features are gated on the license
+    (`set_is_ee_if_available`). Behavior under a lapsed license is not verified.
+  - Policy is not decided. A fail-closed guard is proposed: in MIT, a restricted server
+    grants nothing to non-admin users. Probe run `0470381` (branch `hnydaqd/tmp-downgrade-probe`)
+    pins that target. It is expected to fail on the current code. No guard is on the sprint branch.
 - Regression tests in `test_mcp_execution_postgres.py`: `test_revoked_access_stops_an_installed_tool`
   and `test_custom_agent_builds_no_tool_without_access`. They run in the HNYDAQD Onyx
   integration job. Fail-before: run `53063289549` (branch `hnydaqd/tmp-tool-revocation-fail`)
